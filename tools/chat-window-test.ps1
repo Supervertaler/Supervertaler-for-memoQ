@@ -266,6 +266,131 @@ Check ($ms -lt 5000) "10,000-message chat opened in $ms ms"
 Call 'ShowEarlier'
 Check ((Blocks 'MessageBlock').Count -eq 100) "Show more adds 50 ($((Blocks 'MessageBlock').Count))"
 
+# 9. Pictures: paste, files, the limits, sending, sending again from disk, a lost file.
+Call 'NewChat'
+function Pending { (F '_pending') }
+function LastRequest { Get-Content -Raw -Encoding UTF8 "$work\requests\req$($fake.Count).json" }
+function Count($text, $what) { ([regex]::Matches($text, [regex]::Escape($what))).Count }
+function SendText($text) { (F '_input').Text = $text; Call 'SendTyped'; Pump { -not (Busy) } 30 }
+
+# A big screenshot on the clipboard (4000 x 3000), pasted with Ctrl+V.
+$big = New-Object Drawing.Bitmap(4000, 3000)
+$g = [Drawing.Graphics]::FromImage($big)
+$g.Clear([Drawing.Color]::White)
+$g.FillRectangle([Drawing.Brushes]::SteelBlue, 200, 200, 1800, 1200)
+$g.DrawString('schroefdraad', (New-Object Drawing.Font('Arial', 120)), [Drawing.Brushes]::Black, 300, 1700)
+$g.Dispose()
+[Windows.Forms.Clipboard]::SetImage($big)
+$big.Dispose()
+$pasted = $pt.GetMethod('PasteImages', $Inst).Invoke($chatPanel, @())
+Check ($pasted -and (Pending).Count -eq 1) "Ctrl+V with a picture on the clipboard adds it ($((Pending).Count))"
+$p0 = (Pending)[0]
+Check ($p0.Width -eq 1600 -and $p0.Height -eq 1200) "a 4000 x 3000 screenshot is shrunk to $($p0.Width) x $($p0.Height)"
+Check ($p0.Data.Length -lt 1500000) "and is $([int]($p0.Data.Length / 1024)) KB ($($p0.MimeType))"
+Check ((F '_attachStrip').Visible -and (F '_attachStrip').Controls.Count -eq 1) "its thumbnail is shown under the box"
+
+# Files: a picture, a text file, a WebP.
+$png = Join-Path $work 'small.png'
+$s = New-Object Drawing.Bitmap(300, 200); $gs = [Drawing.Graphics]::FromImage($s); $gs.Clear([Drawing.Color]::Orange); $gs.Dispose()
+$s.Save($png, [Drawing.Imaging.ImageFormat]::Png); $s.Dispose()
+$txt = Join-Path $work 'notes.txt'; Set-Content -LiteralPath $txt -Value 'hello'
+$webp = Join-Path $work 'photo.webp'; [IO.File]::WriteAllBytes($webp, [byte[]](1..50))
+$pt.GetMethod('AddImageFiles', $Inst).Invoke($chatPanel, [object[]]@(,[string[]]@($png, $txt, $webp))) | Out-Null
+Check ((Pending).Count -eq 2) "a dropped or chosen picture file is added ($((Pending).Count) waiting)"
+Check ((Status) -match 'WEBP' -and (Status) -match 'not a picture') "WebP and the text file are explained: $(Status)"
+
+# Picture files copied in Explorer, then pasted.
+$list = New-Object Collections.Specialized.StringCollection
+[void]$list.Add($png)
+[Windows.Forms.Clipboard]::SetFileDropList($list)
+$pasted = $pt.GetMethod('PasteImages', $Inst).Invoke($chatPanel, @())
+Check ($pasted -and (Pending).Count -eq 3) "Ctrl+V of a picture file copied in Explorer adds it ($((Pending).Count))"
+[Windows.Forms.Clipboard]::SetText('plain text')
+$pasted = $pt.GetMethod('PasteImages', $Inst).Invoke($chatPanel, @())
+Check (-not $pasted) "Ctrl+V with text on the clipboard is left to paste the text"
+
+# Send: the pictures go to the AI, and are saved as files, not inside the chat file.
+SendText 'What do these show?'
+$req = LastRequest
+Check ((Count $req 'data:image/') -eq 3) "three pictures sent with the question ($((Count $req 'data:image/')))"
+$cdir = F '_currentDir'
+$lines = Lines $cdir
+Check ($lines.Count -eq 2 -and $lines[0].Length -lt 3000 -and $lines[0] -match 'storedFile') "the saved question names its files and holds no picture data ($($lines[0].Length) chars)"
+$files = @(Get-ChildItem -LiteralPath (Join-Path $cdir 'files') -File)
+Check ($files.Count -eq 2) "the same picture twice is stored once ($($files.Count) files for 3 pictures)"
+Check ((Pending).Count -eq 0 -and -not (F '_attachStrip').Visible) "the strip empties after sending"
+$q = (F '_messages')[0]
+Check (@($q.Images | Where-Object { $_.Data -ne $null }).Count -eq 0) "the sent pictures are not kept in memory (read from disk when needed)"
+$qBlock = (Blocks 'MessageBlock')[0]
+$pics = @($qBlock.Controls | Where-Object { $_ -is [Windows.Forms.FlowLayoutPanel] } | ForEach-Object { $_.Controls } | Where-Object { $_ -is [Windows.Forms.PictureBox] })
+Check ($pics.Count -eq 3) "your message shows its three pictures ($($pics.Count))"
+$thumb = $pics[0].Image
+
+# A follow-up: the pictures are still in the conversation, read back from disk.
+SendText 'And the colours?'
+Check ((Count (LastRequest) 'data:image/') -eq 3) "a follow-up still carries the pictures, read from disk"
+
+# A picture on its own.
+[Windows.Forms.Clipboard]::SetImage((New-Object Drawing.Bitmap(50, 50)))
+$pt.GetMethod('PasteImages', $Inst).Invoke($chatPanel, @()) | Out-Null
+SendText ''
+$req = LastRequest | ConvertFrom-Json
+$lastUser = $req.messages[-1]
+Check (($lastUser.content | Where-Object { $_.type -eq 'text' }).text -eq '[image]') "a picture sent with no text goes as [image]"
+
+# A picture file that has gone missing.
+Remove-Item -LiteralPath $files[0].FullName
+SendText 'Still there?'
+Check ((LastRequest) -match 'no longer available' -and -not (Busy)) "a picture whose file was deleted is left out, and the AI is told"
+
+# Reopen: thumbnails come from disk; the old ones were released.
+Call 'NewChat'
+$released = $false
+try { $null = $thumb.GetPixel(0, 0) } catch { $released = $true }
+Check $released "thumbnails are released when the chat is closed (no memory leak)"
+$pt.GetMethod('OpenConversation', $Inst).Invoke($chatPanel, [object[]]@($cdir))
+$qBlock = (Blocks 'MessageBlock')[0]
+$labels = @($qBlock.Controls | Where-Object { $_ -is [Windows.Forms.FlowLayoutPanel] } | ForEach-Object { $_.Controls })
+Check (@($labels | Where-Object { $_ -is [Windows.Forms.PictureBox] }).Count -ge 1 -and @($labels | Where-Object { $_.Text -match 'no longer available' }).Count -ge 1) "reopened: pictures from disk, and the missing one says so"
+
+# At most 10 per message.
+$many = @(); for ($i = 0; $i -lt 12; $i++) { $f = Join-Path $work "pic$i.png"; Copy-Item $png $f; $many += $f }
+$pt.GetMethod('AddImageFiles', $Inst).Invoke($chatPanel, [object[]]@(,[string[]]$many)) | Out-Null
+Check ((Pending).Count -eq 10 -and (Status) -match 'At most 10') "at most 10 pictures per message ($((Pending).Count)): $(Status)"
+# (Through reflection directly: a PowerShell function would hand back the items, not the list.)
+$pt.GetField('_pending', $Inst).GetValue($chatPanel).Clear(); $pt.GetMethod('RefreshStrip', $Inst).Invoke($chatPanel, @()) | Out-Null
+
+# Scale: a chat of 200 messages, each with a 1600 x 1200 picture, opens drawing only 50.
+$photo = New-Object Drawing.Bitmap(1600, 1200)
+$gp = [Drawing.Graphics]::FromImage($photo); $gp.Clear([Drawing.Color]::Teal); $gp.Dispose()
+$imgT = $editor.GetType('Supervertaler.Core.Models.ImageAttachment')
+$ms = New-Object IO.MemoryStream; $photo.Save($ms, [Drawing.Imaging.ImageFormat]::Png); $photo.Dispose()
+$bytes = $ms.ToArray()
+$picChat = [string]$store.GetMethod('Create').Invoke($null, [object[]]@([string]$chats, ([Activator]::CreateInstance($infoT)), [DateTime]::Now.AddDays(-2)))
+$append = $store.GetMethod('Append')
+for ($i = 0; $i -lt 200; $i++) {
+    $m = [Activator]::CreateInstance($cm)
+    $m.Role = [Enum]::Parse($roleT, $(if ($i % 2 -eq 0) { 'User' } else { 'Assistant' }))
+    $m.Content = "Message $i"
+    if ($i % 2 -eq 0) {
+        $a = [Activator]::CreateInstance($imgT)
+        $b2 = [byte[]]$bytes.Clone(); $b2[$b2.Length - 20] = [byte]($i % 250)   # each one different
+        $a.Data = $b2; $a.MimeType = 'image/png'; $a.Width = 1600; $a.Height = 1200
+        $lst = [Activator]::CreateInstance([Collections.Generic.List``1].MakeGenericType($imgT)); $lst.Add($a)
+        $m.Images = $lst
+    }
+    $append.Invoke($null, [object[]]@($picChat, $m))
+}
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$pt.GetMethod('OpenConversation', $Inst).Invoke($chatPanel, [object[]]@($picChat))
+[Windows.Forms.Application]::DoEvents()
+$openMs = $sw.ElapsedMilliseconds
+Check ((Blocks 'MessageBlock').Count -eq 50 -and $openMs -lt 8000) "a chat with 100 pictures opens in $openMs ms, drawing 50 messages"
+SendText 'Summarise'
+$sumReq = LastRequest | ConvertFrom-Json
+$shape = ($sumReq.messages | ForEach-Object { if ($_.content -is [string]) { $_.role[0] } else { "$($_.role[0])$(@($_.content | Where-Object { $_.type -eq 'image_url' }).Count)" } }) -join ' '
+Check ((Count (LastRequest) 'data:image/') -le 6) "only the pictures in the last 12 messages are sent ($((Count (LastRequest) 'data:image/'))): $shape"
+
 # ---- the chat inside the editor window: wide, narrow, popped out --------------
 # The real editor window, off-screen. Closing it writes the user's real
 # window.txt (its size and dividers), so that file is put back afterwards.

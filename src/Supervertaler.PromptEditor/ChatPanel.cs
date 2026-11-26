@@ -60,6 +60,12 @@ namespace Supervertaler.PromptEditor
         private readonly Button _newChat = new Button();
         private readonly Button _chatsToggle = new Button();
         private readonly Button _popOut = new Button();
+        private readonly Button _attach = new Button();
+        private readonly FlowLayoutPanel _attachStrip = new FlowLayoutPanel();
+        private readonly ToolTip _tips = new ToolTip();
+
+        /// <summary>Pictures waiting under the box, sent with the next message.</summary>
+        private readonly List<ImageAttachment> _pending = new List<ImageAttachment>();
         private SplitContainer _split;
 
         private string _currentDir;
@@ -196,9 +202,17 @@ namespace Supervertaler.PromptEditor
             _flow.Resize += (s, e) => FitBlocks();
             right.Controls.Add(_flow, 0, 2);
 
-            var inputRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, AutoSize = true, Padding = new Padding(6, 4, 6, 0), BackColor = Ui.Chrome };
+            var inputRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, AutoSize = true, Padding = new Padding(6, 4, 6, 0), BackColor = Ui.Chrome };
             inputRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             inputRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            inputRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            inputRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            _attachStrip.AutoSize = true;
+            _attachStrip.WrapContents = true;
+            _attachStrip.Dock = DockStyle.Fill;
+            _attachStrip.Visible = false;
+            _attachStrip.Margin = new Padding(0, 0, 0, 4);
+            _attachStrip.BackColor = Ui.Chrome;
             _input.Multiline = true;
             _input.AcceptsReturn = true;
             _input.ScrollBars = ScrollBars.Vertical;
@@ -210,8 +224,18 @@ namespace Supervertaler.PromptEditor
             _send.Height = 32;
             _send.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _send.Click += (s, e) => { if (Busy) Stop(); else SendTyped(); };
-            inputRow.Controls.Add(_input, 0, 0);
-            inputRow.Controls.Add(_send, 1, 0);
+            _attach.Text = "📎 Image";
+            _attach.AutoSize = true;
+            _attach.Margin = new Padding(3, 4, 0, 0);
+            _attach.Click += (s, e) => ChooseImages();
+            _tips.SetToolTip(_attach, "Attach pictures. You can also paste one (Ctrl+V) or drop picture files here.");
+            var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Margin = Padding.Empty, BackColor = Ui.Chrome };
+            buttons.Controls.Add(_send);
+            buttons.Controls.Add(_attach);
+            inputRow.Controls.Add(_attachStrip, 0, 0);
+            inputRow.SetColumnSpan(_attachStrip, 2);
+            inputRow.Controls.Add(_input, 0, 1);
+            inputRow.Controls.Add(buttons, 1, 1);
             right.Controls.Add(inputRow, 0, 3);
 
             _status.Dock = DockStyle.Fill;
@@ -221,6 +245,13 @@ namespace Supervertaler.PromptEditor
             _status.BackColor = Ui.Chrome;
             _status.Text = Hint;
             right.Controls.Add(_status, 0, 4);
+
+            foreach (var target in new Control[] { _flow, _input, _attachStrip })
+            {
+                target.AllowDrop = true;
+                target.DragEnter += OnDragEnter;
+                target.DragDrop += OnDragDrop;
+            }
         }
 
         private void ToggleList()
@@ -251,6 +282,11 @@ namespace Supervertaler.PromptEditor
 
         private void OnInputKeyDown(object sender, KeyEventArgs e)
         {
+            if ((e.Control && e.KeyCode == Keys.V) || (e.Shift && e.KeyCode == Keys.Insert))
+            {
+                if (PasteImages()) e.SuppressKeyPress = true;
+                return;
+            }
             if (e.KeyCode == Keys.Enter && !e.Shift)
             {
                 e.SuppressKeyPress = true;
@@ -511,16 +547,24 @@ namespace Supervertaler.PromptEditor
         private void SendTyped()
         {
             var text = (_input.Text ?? "").Trim();
-            if (text.Length == 0) return;
+            if (text.Length == 0 && _pending.Count == 0) return;
             if (!CanSend(out var problem)) { Status(problem, problem: true); return; }
 
-            var question = new ChatMessage { Role = ChatRole.User, Content = text, Timestamp = DateTime.Now };
+            // A picture on its own is a question too; the providers want some text with it.
+            var content = text.Length > 0 ? text : (_pending.Count == 1 ? "[image]" : "[" + _pending.Count + " images]");
+            var question = new ChatMessage
+            {
+                Role = ChatRole.User,
+                Content = content,
+                Images = _pending.Count > 0 ? _pending.ToList() : null,
+                Timestamp = DateTime.Now
+            };
             try
             {
                 if (_currentDir == null)
                 {
                     _currentDir = ChatStore.Create(ChatsDir,
-                        new ChatInfo { Title = ChatStore.TitleFrom(text), Provider = CurrentProvider, Model = CurrentModel },
+                        new ChatInfo { Title = text.Length > 0 ? ChatStore.TitleFrom(text) : "Image", Provider = CurrentProvider, Model = CurrentModel },
                         DateTime.Now);
                     RefreshList(_currentDir);
                 }
@@ -533,8 +577,16 @@ namespace Supervertaler.PromptEditor
                 return;
             }
 
+            // Saved as files now: the bytes need not stay in memory for the rest of
+            // the session (they are read back from disk when sent again).
+            if (question.HasImages)
+                foreach (var img in question.Images)
+                    if (img.StoredFile != null) img.Data = null;
+            _pending.Clear();
+            RefreshStrip();
+
             _input.Clear();
-            if (_messages.Count == 0) _flow.Controls.Clear();
+            if (_messages.Count == 0) ClearBlocks();
             RemoveTransientBlocks();
             _messages.Add(question);
             AddBlock(new MessageBlock(question, this));
@@ -604,15 +656,17 @@ namespace Supervertaler.PromptEditor
             Task.Run(async () =>
             {
                 // Nothing in here touches a control.
+                // Pictures are on disk; read the ones this request carries.
+                var toSend = WithImageData(window, dir);
                 PromptLogEntry entry = null;
-                EventHandler<PromptLogEntry> onLogged = (s, e) => { if (ReferenceEquals(e.Messages, window)) entry = e; };
+                EventHandler<PromptLogEntry> onLogged = (s, e) => { if (ReferenceEquals(e.Messages, toSend)) entry = e; };
                 LlmClient.PromptCompleted += onLogged;
                 try
                 {
                     string reply;
                     using (var client = LlmProviders.CreateClient(provider, model, key, endpoint))
                     {
-                        reply = await client.SendChatAsync(window, SystemPrompt, null, token,
+                        reply = await client.SendChatAsync(toSend, SystemPrompt, null, token,
                             PromptLogFeature.Chat, enablePromptCaching: true).ConfigureAwait(false);
                     }
                     if (string.IsNullOrWhiteSpace(reply)) throw new InvalidOperationException("The model sent an empty reply.");
@@ -746,6 +800,164 @@ namespace Supervertaler.PromptEditor
             return result;
         }
 
+        /// <summary>
+        /// The window as it is sent: messages whose pictures are only on disk get
+        /// copies with the bytes read in (the originals stay without, so memory does
+        /// not grow with every picture in a long chat). A picture whose file has gone
+        /// is left out, and the message says so.
+        /// </summary>
+        internal static List<ChatMessage> WithImageData(List<ChatMessage> window, string dir)
+        {
+            var result = new List<ChatMessage>(window.Count);
+            foreach (var m in window)
+            {
+                if (!m.HasImages || m.Images.All(i => i.Data != null)) { result.Add(m); continue; }
+                var images = new List<ImageAttachment>();
+                var missing = 0;
+                foreach (var i in m.Images)
+                {
+                    var data = i.Data ?? (dir == null ? null : ChatStore.LoadImage(dir, i));
+                    if (data == null) { missing++; continue; }
+                    images.Add(new ImageAttachment { Data = data, MimeType = i.MimeType, FileName = i.FileName, Width = i.Width, Height = i.Height, StoredFile = i.StoredFile });
+                }
+                result.Add(new ChatMessage
+                {
+                    Role = m.Role,
+                    Content = missing == 0 ? m.Content
+                        : m.Content + "\n\n[" + missing + (missing == 1 ? " attached picture is" : " attached pictures are") + " no longer available]",
+                    Images = images.Count > 0 ? images : null,
+                    Documents = m.Documents,
+                    AskedWhile = m.AskedWhile,
+                    Timestamp = m.Timestamp
+                });
+            }
+            return result;
+        }
+
+        // ─────────────────────────── pictures ───────────────────────────
+
+        /// <summary>Ctrl+V: a picture, or picture files copied in Explorer. False leaves the key to paste text.</summary>
+        internal bool PasteImages()
+        {
+            try
+            {
+                if (Clipboard.ContainsFileDropList())
+                {
+                    var files = Clipboard.GetFileDropList().Cast<string>().ToList();
+                    if (files.Any(f => ChatImages.IsImageFile(f) || ChatImages.UnreadablePictureReason(f) != null))
+                    {
+                        AddImageFiles(files);
+                        return true;
+                    }
+                    return false;
+                }
+                if (Clipboard.ContainsImage())
+                {
+                    using (var img = Clipboard.GetImage())
+                    {
+                        if (img == null) return false;
+                        AddImage(img, "pasted");
+                    }
+                    return true;
+                }
+            }
+            catch (ExternalException ex)
+            {
+                Status("The clipboard is in use by another program: " + ex.Message, problem: true);
+                return true;
+            }
+            return false;
+        }
+
+        private void ChooseImages()
+        {
+            using (var d = new OpenFileDialog
+            {
+                Title = "Attach pictures",
+                Filter = "Pictures|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.tif;*.tiff|All files|*.*",
+                Multiselect = true
+            })
+            {
+                if (d.ShowDialog(FindForm()) == DialogResult.OK) AddImageFiles(d.FileNames);
+            }
+        }
+
+        private void OnDragEnter(object sender, DragEventArgs e)
+        {
+            e.Effect = e.Data.GetDataPresent(DataFormats.FileDrop) || e.Data.GetDataPresent(DataFormats.Bitmap)
+                ? DragDropEffects.Copy : DragDropEffects.None;
+        }
+
+        private void OnDragDrop(object sender, DragEventArgs e)
+        {
+            if (e.Data.GetData(DataFormats.FileDrop) is string[] files) { AddImageFiles(files); return; }
+            if (e.Data.GetData(DataFormats.Bitmap) is Image img) AddImage(img, "dropped");
+        }
+
+        /// <summary>Adds picture files; says what was left out and why, in one line.</summary>
+        internal void AddImageFiles(IEnumerable<string> paths)
+        {
+            var problems = new List<string>();
+            var others = 0;
+            foreach (var path in paths)
+            {
+                var reason = ChatImages.UnreadablePictureReason(path);
+                if (reason != null) { problems.Add(reason); continue; }
+                if (!ChatImages.IsImageFile(path)) { others++; continue; }
+                if (_pending.Count >= ChatImages.MaxPerMessage) { problems.Add("At most " + ChatImages.MaxPerMessage + " pictures per message."); break; }
+                var img = ChatImages.FromFile(path, out var problem);
+                if (img == null) problems.Add(problem);
+                else _pending.Add(img);
+            }
+            if (others > 0)
+                problems.Add(others == 1 ? "One file is not a picture; documents can be attached in a later version."
+                                         : others + " files are not pictures; documents can be attached in a later version.");
+            RefreshStrip();
+            if (problems.Count > 0) Status(string.Join("  ", problems), problem: true);
+            else if (_pending.Count > 0) Status(PendingLine());
+        }
+
+        private void AddImage(Image source, string name)
+        {
+            if (_pending.Count >= ChatImages.MaxPerMessage)
+            {
+                Status("At most " + ChatImages.MaxPerMessage + " pictures per message.", problem: true);
+                return;
+            }
+            var img = ChatImages.From(source, name, out var problem);
+            if (img == null) { Status(problem, problem: true); return; }
+            _pending.Add(img);
+            RefreshStrip();
+            Status(PendingLine());
+            FocusInput();
+        }
+
+        private string PendingLine() =>
+            (_pending.Count == 1 ? "1 picture" : _pending.Count + " pictures") + " will go with your next message.";
+
+        /// <summary>The thumbnails under the box, each with ✕ to take it off again.</summary>
+        private void RefreshStrip()
+        {
+            _attachStrip.SuspendLayout();
+            foreach (var c in _attachStrip.Controls.Cast<Control>().ToList()) { _attachStrip.Controls.Remove(c); c.Dispose(); }
+            foreach (var img in _pending)
+            {
+                var chip = new Panel { Width = 76, Height = 74, Margin = new Padding(0, 0, 6, 0), BackColor = SystemColors.Window };
+                var thumb = ChatImages.Thumbnail(img.Data, 64);
+                var pic = new PictureBox { Image = thumb, SizeMode = PictureBoxSizeMode.CenterImage, Bounds = new Rectangle(2, 2, 72, 56) };
+                pic.Disposed += (s, e) => thumb?.Dispose();
+                var remove = new LinkLabel { Text = "✕ remove", AutoSize = true, Location = new Point(4, 57), LinkColor = SystemColors.HotTrack };
+                var captured = img;
+                remove.LinkClicked += (s, e) => { _pending.Remove(captured); RefreshStrip(); Status(_pending.Count > 0 ? PendingLine() : Hint); };
+                _tips.SetToolTip(pic, img.FileName + " (" + img.Width + " × " + img.Height + ")");
+                chip.Controls.Add(pic);
+                chip.Controls.Add(remove);
+                _attachStrip.Controls.Add(chip);
+            }
+            _attachStrip.Visible = _pending.Count > 0;
+            _attachStrip.ResumeLayout();
+        }
+
         private static List<T> Join<T>(List<T> a, List<T> b)
         {
             if (a == null || a.Count == 0) return b;
@@ -867,6 +1079,7 @@ namespace Supervertaler.PromptEditor
         private sealed class MessageBlock : Panel
         {
             private readonly Label _who;
+            private readonly FlowLayoutPanel _pics;
             private readonly ChatTextBox _text;
             private readonly FlowLayoutPanel _links;
 
@@ -887,6 +1100,34 @@ namespace Supervertaler.PromptEditor
                     Location = new Point(Padding.Left, Padding.Top)
                 };
                 Controls.Add(_who);
+
+                if (m.HasImages)
+                {
+                    _pics = new FlowLayoutPanel { AutoSize = true, WrapContents = true, BackColor = BackColor, Margin = Padding.Empty };
+                    var dir = owner._currentDir;
+                    foreach (var img in m.Images)
+                    {
+                        var data = img.Data ?? (dir == null ? null : ChatStore.LoadImage(dir, img));
+                        var thumb = ChatImages.Thumbnail(data, 160);
+                        if (thumb == null)
+                        {
+                            _pics.Controls.Add(new Label { Text = "[picture no longer available]", AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(0, 0, 8, 4) });
+                            continue;
+                        }
+                        var pic = new PictureBox { Image = thumb, SizeMode = PictureBoxSizeMode.AutoSize, Margin = new Padding(0, 0, 8, 4), Cursor = Cursors.Hand };
+                        pic.Disposed += (s, e) => thumb.Dispose();
+                        var file = img.StoredFile != null && dir != null ? Path.Combine(dir, ChatStore.FilesFolder, img.StoredFile) : null;
+                        if (file != null)
+                            pic.Click += (s, e) =>
+                            {
+                                // Our own saved picture (png/jpg we wrote): open it full size.
+                                try { System.Diagnostics.Process.Start(file); } catch { }
+                            };
+                        owner._tips.SetToolTip(pic, (img.FileName ?? "picture") + " – click to open it full size");
+                        _pics.Controls.Add(pic);
+                    }
+                    Controls.Add(_pics);
+                }
 
                 _text = new ChatTextBox { BackColor = BackColor };
                 var shown = string.IsNullOrEmpty(m.DisplayContent) ? m.Content : m.DisplayContent;
@@ -918,6 +1159,12 @@ namespace Supervertaler.PromptEditor
             private void LayoutBlock()
             {
                 var y = _who.Bottom + 2;
+                if (_pics != null)
+                {
+                    _pics.MaximumSize = new Size(Math.Max(50, Width - Padding.Horizontal), 0);
+                    _pics.Location = new Point(Padding.Left, y);
+                    y = _pics.Bottom + 2;
+                }
                 _text.Location = new Point(Padding.Left, y);
                 _links.Location = new Point(Padding.Left - 3, _text.Bottom);
                 var h = _links.Bottom + Padding.Bottom;
