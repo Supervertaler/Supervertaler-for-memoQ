@@ -54,7 +54,7 @@ namespace Supervertaler.PromptEditor
         private readonly ComboBox _provider = new ComboBox();
         private readonly ComboBox _model = new ComboBox();
         private readonly CheckBox _onTop = new CheckBox();
-        private readonly FlowLayoutPanel _flow = new FlowLayoutPanel();
+        private readonly ChatFlow _flow = new ChatFlow();
         private readonly TextBox _input = new TextBox();
         private readonly Button _send = new Button();
         private readonly Label _status = new Label();
@@ -64,6 +64,17 @@ namespace Supervertaler.PromptEditor
         private readonly Button _attach = new Button();
         private readonly FlowLayoutPanel _attachStrip = new FlowLayoutPanel();
         private readonly ToolTip _tips = new ToolTip();
+        private readonly Button _smaller = new Button();
+        private readonly Button _bigger = new Button();
+        private readonly LinkLabel _sizeLabel = new LinkLabel();
+
+        /// <summary>Text size in percent (remembered in shared.txt); what the A−/A+ buttons and Ctrl+wheel change.</summary>
+        private int _textSize = 100;
+        private Font _inputFont;
+
+        internal const int MinTextSize = 70;
+        internal const int MaxTextSize = 250;
+        private const int TextSizeStep = 10;
 
         /// <summary>Pictures waiting under the box, sent with the next message.</summary>
         private readonly List<ImageAttachment> _pending = new List<ImageAttachment>();
@@ -107,7 +118,9 @@ namespace Supervertaler.PromptEditor
             Font = Ui.Default;
             BackColor = Ui.Chrome;
 
+            _textSize = Clamp(SharedSettings.ChatTextSize);
             BuildLayout();
+            ApplyTextSize();
             FillProviders();
             SelectModel(SharedSettings.ProviderOr(LlmProviders.Anthropic), SharedSettings.ModelOr(""));
             RefreshList(null);
@@ -197,7 +210,21 @@ namespace Supervertaler.PromptEditor
             _onTop.Visible = false;
             _onTop.Margin = new Padding(8, 7, 0, 0);
             _onTop.CheckedChanged += (s, e) => { var f = FindForm(); if (f != null && _poppedOut) f.TopMost = _onTop.Checked; };
-            top.Controls.AddRange(new Control[] { _chatsToggle, _newChat, _popOut, _onTop });
+            _smaller.Text = "A−";
+            _smaller.AutoSize = true;
+            _smaller.Margin = new Padding(12, 3, 0, 3);
+            _smaller.Click += (s, e) => ChangeTextSize(-TextSizeStep);
+            _bigger.Text = "A+";
+            _bigger.AutoSize = true;
+            _bigger.Click += (s, e) => ChangeTextSize(+TextSizeStep);
+            _sizeLabel.AutoSize = true;
+            _sizeLabel.Margin = new Padding(2, 8, 0, 0);
+            _sizeLabel.LinkColor = SystemColors.GrayText;
+            _sizeLabel.LinkClicked += (s, e) => SetTextSize(100);
+            _tips.SetToolTip(_smaller, "Smaller text (Ctrl+minus, or Ctrl+mouse wheel)");
+            _tips.SetToolTip(_bigger, "Larger text (Ctrl+plus, or Ctrl+mouse wheel)");
+            _tips.SetToolTip(_sizeLabel, "Text size; click for normal size (Ctrl+0)");
+            top.Controls.AddRange(new Control[] { _chatsToggle, _newChat, _popOut, _smaller, _bigger, _sizeLabel, _onTop });
             right.Controls.Add(top, 0, 0);
 
             var bar = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Padding = new Padding(6, 2, 6, 4), BackColor = Ui.Chrome };
@@ -220,6 +247,7 @@ namespace Supervertaler.PromptEditor
             _flow.BackColor = SystemColors.Window;
             _flow.Padding = new Padding(8, 8, 8, 8);
             _flow.Resize += (s, e) => FitBlocks();
+            _flow.ZoomWheel = notches => ChangeTextSize(notches * TextSizeStep);
             right.Controls.Add(_flow, 0, 2);
 
             var inputRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, AutoSize = true, Padding = new Padding(6, 4, 6, 0), BackColor = Ui.Chrome };
@@ -239,6 +267,12 @@ namespace Supervertaler.PromptEditor
             _input.Height = 72;
             _input.Dock = DockStyle.Fill;
             _input.KeyDown += OnInputKeyDown;
+            _input.MouseWheel += (s, e) =>
+            {
+                if ((ModifierKeys & Keys.Control) == 0) return;
+                ChangeTextSize(Math.Sign(e.Delta) * TextSizeStep);
+                if (e is HandledMouseEventArgs h) h.Handled = true;
+            };
             _send.Text = "Send";
             _send.Width = 72;
             _send.Height = 32;
@@ -289,6 +323,19 @@ namespace Supervertaler.PromptEditor
         {
             if (keyData == Keys.Escape && Busy) { Stop(); return true; }
             if (keyData == (Keys.Control | Keys.N) && !Busy) { NewChat(); return true; }
+            switch (keyData)
+            {
+                case Keys.Control | Keys.Oemplus:
+                case Keys.Control | Keys.Shift | Keys.Oemplus:
+                case Keys.Control | Keys.Add:
+                    ChangeTextSize(+TextSizeStep); return true;
+                case Keys.Control | Keys.OemMinus:
+                case Keys.Control | Keys.Subtract:
+                    ChangeTextSize(-TextSizeStep); return true;
+                case Keys.Control | Keys.D0:
+                case Keys.Control | Keys.NumPad0:
+                    SetTextSize(100); return true;
+            }
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
@@ -296,7 +343,12 @@ namespace Supervertaler.PromptEditor
         {
             // A reply still on its way is abandoned when the editor closes; the
             // question stays saved and shows "Not answered" next time.
-            if (disposing) { try { _cts?.Cancel(); } catch (ObjectDisposedException) { } }
+            if (disposing)
+            {
+                try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
+                _inputFont?.Dispose();
+                _tips.Dispose();
+            }
             base.Dispose(disposing);
         }
 
@@ -312,6 +364,48 @@ namespace Supervertaler.PromptEditor
                 e.SuppressKeyPress = true;
                 if (!Busy) SendTyped();
             }
+        }
+
+        // ─────────────────────────── text size ───────────────────────────
+
+        private static int Clamp(int percent) => Math.Max(MinTextSize, Math.Min(MaxTextSize, percent));
+
+        internal int TextSize => _textSize;
+
+        /// <summary>The conversation's zoom, for each message as it is drawn.</summary>
+        private float Zoom => _textSize / 100f;
+
+        internal void ChangeTextSize(int byPercent) => SetTextSize(_textSize + byPercent);
+
+        /// <summary>
+        /// Sets the text size of the conversation and the box, remembers it, and
+        /// redraws only what is on screen (at most the newest 50 messages).
+        /// </summary>
+        internal void SetTextSize(int percent)
+        {
+            percent = Clamp(percent);
+            if (percent == _textSize) return;
+            _textSize = percent;
+            try { SharedSettings.ChatTextSize = percent; } catch { } // a size that is not remembered is no reason to stop
+            ApplyTextSize();
+        }
+
+        private void ApplyTextSize()
+        {
+            _sizeLabel.Text = _textSize + "%";
+            _smaller.Enabled = _textSize > MinTextSize;
+            _bigger.Enabled = _textSize < MaxTextSize;
+
+            var old = _inputFont;
+            _inputFont = new Font(Ui.Default.FontFamily, Ui.Default.Size * Zoom, Ui.Default.Style);
+            _input.Font = _inputFont;
+            old?.Dispose();
+
+            var atEnd = _flow.VerticalScroll.Value + _flow.ClientSize.Height >= _flow.DisplayRectangle.Height - 4;
+            _flow.SuspendLayout();
+            foreach (var block in _flow.Controls.OfType<MessageBlock>()) block.SetZoom(Zoom);
+            _flow.ResumeLayout();
+            if (atEnd && _flow.Controls.Count > 0) ScrollToEnd();
         }
 
         private void Status(string text, bool problem = false)
@@ -1426,6 +1520,7 @@ namespace Supervertaler.PromptEditor
                     if (_text.Height != h) { _text.Height = h; LayoutBlock(); }
                 };
                 Controls.Add(_text);
+                SetZoom(owner.Zoom);
 
                 _links = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = BackColor, Margin = Padding.Empty };
                 var raw = m.Content ?? "";
@@ -1433,6 +1528,14 @@ namespace Supervertaler.PromptEditor
                 if (!mine)
                     AddLink(_links, "Copy as plain text", () => owner.CopyToClipboard(ChatMarkdown.StripMarkdown(raw), "The reply (plain text)"));
                 Controls.Add(_links);
+            }
+
+            /// <summary>Draws the text at this zoom and lets the message grow or shrink to fit it.</summary>
+            public void SetZoom(float zoom)
+            {
+                if (Math.Abs(_text.ZoomFactor - zoom) < 0.001f) return;
+                _text.ZoomFactor = zoom;
+                _text.RequestResize();
             }
 
             protected override void OnSizeChanged(EventArgs e)
@@ -1492,12 +1595,42 @@ namespace Supervertaler.PromptEditor
         }
 
         /// <summary>
+        /// The conversation: scrolls with the mouse wheel, and with Ctrl held changes
+        /// the text size instead (the messages pass their wheel to it, so this works
+        /// wherever the pointer is).
+        /// </summary>
+        private sealed class ChatFlow : FlowLayoutPanel
+        {
+            /// <summary>Called with +1 / -1 per notch while Ctrl is held.</summary>
+            public Action<int> ZoomWheel;
+
+            protected override void OnMouseWheel(MouseEventArgs e)
+            {
+                if ((ModifierKeys & Keys.Control) != 0 && ZoomWheel != null)
+                {
+                    ZoomWheel(Math.Sign(e.Delta));
+                    if (e is HandledMouseEventArgs h) h.Handled = true;
+                    return;
+                }
+                base.OnMouseWheel(e);
+            }
+        }
+
+        /// <summary>
         /// A read-only rich text box that grows to its text and passes the mouse
-        /// wheel to the conversation, so scrolling works wherever the pointer is.
+        /// wheel to the conversation, so scrolling (and Ctrl+wheel for text size)
+        /// works wherever the pointer is; the box never zooms itself.
         /// </summary>
         private sealed class ChatTextBox : FastRichTextBox
         {
             private const int WM_MOUSEWHEEL = 0x020A;
+            private const int EM_REQUESTRESIZE = 0x0400 + 65;
+
+            /// <summary>Asks the box to report its content height again (ContentsResized), after a zoom.</summary>
+            public void RequestResize()
+            {
+                if (IsHandleCreated) SendMessage(Handle, EM_REQUESTRESIZE, IntPtr.Zero, IntPtr.Zero);
+            }
 
             [DllImport("user32.dll")]
             private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);

@@ -520,6 +520,60 @@ Call 'SendTyped'
 Pump { -not (Busy) } 30
 Check ($fake.Count -eq $before + 1) "the second click sends"
 
+# 11. Text size: A-/A+, Ctrl+plus/minus/0, limits, remembered, messages grow to fit.
+function TextSize { $pt.GetProperty('TextSize', $Inst).GetValue($chatPanel) }
+function SetSize($p) { $pt.GetMethod('SetTextSize', $Inst).Invoke($chatPanel, [object[]]@([int]$p)) | Out-Null; Pump { $false } 0.4 }
+function Key($keys) {
+    $msg = New-Object Windows.Forms.Message
+    $pt.GetMethod('ProcessCmdKey', $Inst).Invoke($chatPanel, [object[]]@($msg, [Windows.Forms.Keys]$keys)) | Out-Null
+    Pump { $false } 0.3
+}
+function TextHeights { ((Blocks 'MessageBlock') | ForEach-Object { @($_.Controls | Where-Object { $_ -is [Windows.Forms.RichTextBox] })[0].Height } | Measure-Object -Sum).Sum }
+
+$pt.GetMethod('OpenConversation', $Inst).Invoke($chatPanel, [object[]]@([string]$cdir))
+Pump { $false } 0.5
+Check ((TextSize) -eq 100) "text size starts at 100%"
+$h100 = TextHeights
+(F '_bigger').PerformClick(); Pump { $false } 0.3
+Check ((TextSize) -eq 110 -and (F '_sizeLabel').Text -eq '110%') "A+ makes it 110%"
+(F '_smaller').PerformClick(); Pump { $false } 0.3
+Check ((TextSize) -eq 100) "A- brings it back to 100%"
+Key 'Control, Oemplus'; Key 'Control, Add'
+Check ((TextSize) -eq 120) "Ctrl+plus (both plus keys) makes it larger ($(TextSize)%)"
+Key 'Control, OemMinus'
+Check ((TextSize) -eq 110) "Ctrl+minus makes it smaller ($(TextSize)%)"
+Key 'Control, D0'
+Check ((TextSize) -eq 100) "Ctrl+0 is normal size again"
+
+SetSize 200
+$h200 = TextHeights
+Check ($h200 -gt $h100 * 1.5) "at 200% the messages grow to fit their text ($h100 -> $h200 px)"
+Check ([Math]::Abs((F '_input').Font.Size - [Windows.Forms.Control]::DefaultFont.Size) -gt 0 -and (F '_input').Font.Size -gt 15) "the box you type in is larger too ($((F '_input').Font.Size) pt)"
+$saved = $shared.GetProperty('ChatTextSize', $Static).GetValue($null)
+Check ($saved -eq 200) "the size is remembered (shared settings: $saved)"
+$again = [Activator]::CreateInstance($pt, $true)
+Check ($pt.GetProperty('TextSize', $Inst).GetValue($again) -eq 200) "a new chat panel opens at the remembered size"
+$again.Dispose()
+
+SetSize 900
+Check ((TextSize) -eq 250 -and -not (F '_bigger').Enabled) "at most 250%, then A+ is greyed out"
+$top = (F '_bigger').Parent
+Check ((F '_bigger').Right -le $top.ClientSize.Width -and (F '_send').Visible) "at 250% the buttons still fit (they wrap) and Send is there"
+SetSize 10
+Check ((TextSize) -eq 70 -and -not (F '_smaller').Enabled) "at least 70%, then A- is greyed out"
+
+# A plain wheel over a message scrolls the conversation and leaves the size alone.
+SetSize 150
+$flow = F '_flow'
+$flow.AutoScrollPosition = New-Object Drawing.Point(0, 0); Pump { $false } 0.2
+$rtb = @(((Blocks 'MessageBlock')[0]).Controls | Where-Object { $_ -is [Windows.Forms.RichTextBox] })[0]
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class Wheel { [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int m, IntPtr w, IntPtr l); }'
+$down = [IntPtr](-120 * 65536)   # one notch down, no keys held (wParam high word)
+[void][Wheel]::SendMessage($rtb.Handle, 0x020A, $down, [IntPtr]::Zero)
+Pump { $false } 0.3
+Check ($flow.VerticalScroll.Value -gt 0 -and (TextSize) -eq 150) "a plain mouse wheel over a message scrolls the chat (to $($flow.VerticalScroll.Value)) and leaves the size at 150%"
+SetSize 100
+
 Handles '# ---- the chat inside the edi'
 # ---- the chat inside the editor window: wide, narrow, popped out --------------
 # The real editor window, off-screen. Closing it writes the user's real
