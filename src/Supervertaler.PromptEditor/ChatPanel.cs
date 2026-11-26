@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -66,6 +67,25 @@ namespace Supervertaler.PromptEditor
 
         /// <summary>Pictures waiting under the box, sent with the next message.</summary>
         private readonly List<ImageAttachment> _pending = new List<ImageAttachment>();
+
+        /// <summary>Documents waiting under the box: PDFs with their bytes, others as extracted text.</summary>
+        private readonly List<DocumentAttachment> _pendingDocs = new List<DocumentAttachment>();
+
+        /// <summary>True while dropped or chosen files are being read (Send waits).</summary>
+        private bool _adding;
+
+        /// <summary>The size warning was shown for what is waiting: the next Send sends.</summary>
+        private bool _sizeWarned;
+
+        internal const int MaxDocsPerMessage = 5;
+
+        /// <summary>
+        /// PDFs per message, together: 20 MB, the most Gemini takes inline in one
+        /// request (Claude's request limit is 32 MB, base64 included).
+        /// </summary>
+        internal const long MaxPdfBytesPerMessage = 20L * 1024 * 1024;
+        private const int LargePdfPages = 100;
+        private const long LargeTextChars = 400_000;
         private SplitContainer _split;
 
         private string _currentDir;
@@ -224,11 +244,11 @@ namespace Supervertaler.PromptEditor
             _send.Height = 32;
             _send.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _send.Click += (s, e) => { if (Busy) Stop(); else SendTyped(); };
-            _attach.Text = "📎 Image";
+            _attach.Text = "📎 Attach";
             _attach.AutoSize = true;
             _attach.Margin = new Padding(3, 4, 0, 0);
-            _attach.Click += (s, e) => ChooseImages();
-            _tips.SetToolTip(_attach, "Attach pictures. You can also paste one (Ctrl+V) or drop picture files here.");
+            _attach.Click += (s, e) => ChooseFiles();
+            _tips.SetToolTip(_attach, "Attach pictures or documents (PDF, Word, Excel, PowerPoint, text, TMX, XLIFF). You can also paste (Ctrl+V) or drop files here.");
             var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Margin = Padding.Empty, BackColor = Ui.Chrome };
             buttons.Controls.Add(_send);
             buttons.Controls.Add(_attach);
@@ -284,7 +304,7 @@ namespace Supervertaler.PromptEditor
         {
             if ((e.Control && e.KeyCode == Keys.V) || (e.Shift && e.KeyCode == Keys.Insert))
             {
-                if (PasteImages()) e.SuppressKeyPress = true;
+                if (PasteAttachments()) e.SuppressKeyPress = true;
                 return;
             }
             if (e.KeyCode == Keys.Enter && !e.Shift)
@@ -547,24 +567,38 @@ namespace Supervertaler.PromptEditor
         private void SendTyped()
         {
             var text = (_input.Text ?? "").Trim();
-            if (text.Length == 0 && _pending.Count == 0) return;
+            if (text.Length == 0 && _pending.Count == 0 && _pendingDocs.Count == 0) return;
+            if (_adding) { Status("Still reading the attached files…"); return; }
             if (!CanSend(out var problem)) { Status(problem, problem: true); return; }
 
-            // A picture on its own is a question too; the providers want some text with it.
-            var content = text.Length > 0 ? text : (_pending.Count == 1 ? "[image]" : "[" + _pending.Count + " images]");
+            // Big attachments are sent again with every follow-up while they are in the
+            // last 12 messages: say so once, and send on the second click.
+            var size = AttachmentSizeWarning();
+            if (size != null && !_sizeWarned)
+            {
+                _sizeWarned = true;
+                Status(size + " Click Send again to send it.", problem: true);
+                return;
+            }
+
+            // An attachment on its own is a question too; the providers want some text with it.
+            var content = text.Length > 0 ? text : AttachmentOnlyText();
             var question = new ChatMessage
             {
                 Role = ChatRole.User,
                 Content = content,
                 Images = _pending.Count > 0 ? _pending.ToList() : null,
+                Documents = _pendingDocs.Count > 0 ? _pendingDocs.ToList() : null,
                 Timestamp = DateTime.Now
             };
             try
             {
                 if (_currentDir == null)
                 {
+                    var title = text.Length > 0 ? ChatStore.TitleFrom(text)
+                        : _pendingDocs.Count > 0 ? ChatStore.TitleFrom(_pendingDocs[0].FileName) : "Image";
                     _currentDir = ChatStore.Create(ChatsDir,
-                        new ChatInfo { Title = text.Length > 0 ? ChatStore.TitleFrom(text) : "Image", Provider = CurrentProvider, Model = CurrentModel },
+                        new ChatInfo { Title = title, Provider = CurrentProvider, Model = CurrentModel },
                         DateTime.Now);
                     RefreshList(_currentDir);
                 }
@@ -582,7 +616,11 @@ namespace Supervertaler.PromptEditor
             if (question.HasImages)
                 foreach (var img in question.Images)
                     if (img.StoredFile != null) img.Data = null;
+            if (question.HasDocuments)
+                foreach (var doc in question.Documents)
+                    if (doc.StoredFile != null) doc.Data = null;
             _pending.Clear();
+            _pendingDocs.Clear();
             RefreshStrip();
 
             _input.Clear();
@@ -594,12 +632,42 @@ namespace Supervertaler.PromptEditor
             Answer();
         }
 
+        private string AttachmentOnlyText()
+        {
+            var parts = new List<string>();
+            if (_pending.Count > 0) parts.Add(_pending.Count == 1 ? "image" : _pending.Count + " images");
+            if (_pendingDocs.Count > 0) parts.Add(_pendingDocs.Count == 1 ? "document" : _pendingDocs.Count + " documents");
+            return "[" + string.Join(", ", parts) + "]";
+        }
+
+        /// <summary>A warning for attachments big enough to cost real money per question, or null.</summary>
+        private string AttachmentSizeWarning()
+        {
+            var pages = _pendingDocs.Sum(d => d.Pages);
+            var chars = _pendingDocs.Sum(d => (long)(d.ExtractedText?.Length ?? 0));
+            if (pages > LargePdfPages)
+                return "The PDFs have " + pages + " pages; each question while they are in the conversation sends them again"
+                     + " (roughly " + (pages * 2000).ToString("N0", CultureInfo.CurrentCulture) + " tokens each time).";
+            if (chars > LargeTextChars)
+                return "The documents hold about " + (chars / 6).ToString("N0", CultureInfo.CurrentCulture) + " words; each question"
+                     + " while they are in the conversation sends them again (roughly "
+                     + (chars / 4).ToString("N0", CultureInfo.CurrentCulture) + " tokens each time).";
+            return null;
+        }
+
         private void Retry()
         {
             if (Busy || _messages.Count == 0 || _messages[_messages.Count - 1].Role != ChatRole.User) return;
             if (!CanSend(out var problem)) { Status(problem, problem: true); return; }
             RemoveTransientBlocks();
             Answer();
+        }
+
+        /// <summary>Claude, OpenAI and Gemini read PDFs as files; Ollama and other servers generally cannot.</summary>
+        internal static bool ProviderReadsPdf(string provider)
+        {
+            var core = LlmProviders.CoreKey(provider);
+            return core == LlmModels.ProviderClaude || core == LlmModels.ProviderOpenAi || core == LlmModels.ProviderGemini;
         }
 
         private bool CanSend(out string problem)
@@ -612,6 +680,11 @@ namespace Supervertaler.PromptEditor
             if (LlmProviders.NeedsKey(CurrentProvider) && !key.HasKey)
             {
                 problem = "No API key for " + CurrentProvider + ". Enter one in the prompt editor under Settings > Translation settings.";
+                return false;
+            }
+            if (_pendingDocs.Any(d => d.Data != null) && !ProviderReadsPdf(CurrentProvider))
+            {
+                problem = CurrentProvider + " models cannot read PDFs here. Choose Anthropic, OpenAI or Google above, or remove the PDF.";
                 return false;
             }
             return true;
@@ -656,8 +729,8 @@ namespace Supervertaler.PromptEditor
             Task.Run(async () =>
             {
                 // Nothing in here touches a control.
-                // Pictures are on disk; read the ones this request carries.
-                var toSend = WithImageData(window, dir);
+                // Attachments are on disk; read the ones this request carries.
+                var toSend = WithAttachmentData(window, dir, ProviderReadsPdf(provider));
                 PromptLogEntry entry = null;
                 EventHandler<PromptLogEntry> onLogged = (s, e) => { if (ReferenceEquals(e.Messages, toSend)) entry = e; };
                 LlmClient.PromptCompleted += onLogged;
@@ -691,14 +764,16 @@ namespace Supervertaler.PromptEditor
             }).ContinueWith(t => OnUi(() => Finish(t.Result, dir, model, thinking, cts)), TaskScheduler.Default);
         }
 
-        /// <summary>Runs on the window's thread; does nothing once the window is closed.</summary>
-        private void OnUi(Action action)
+        /// <summary>Runs on the window's thread; does nothing (and says false) once the window is closed.</summary>
+        private bool OnUi(Action action)
         {
             try
             {
-                if (!IsDisposed && IsHandleCreated) BeginInvoke(action);
+                if (IsDisposed || !IsHandleCreated) return false;
+                BeginInvoke(action);
+                return true;
             }
-            catch (InvalidOperationException) { } // closed meanwhile: the question, and any reply, are saved
+            catch (InvalidOperationException) { return false; } // closed meanwhile: the question, and any reply, are saved
         }
 
         private void Finish(Outcome o, string dir, string model, NoteBlock thinking, CancellationTokenSource cts)
@@ -801,32 +876,63 @@ namespace Supervertaler.PromptEditor
         }
 
         /// <summary>
-        /// The window as it is sent: messages whose pictures are only on disk get
+        /// The window as it is sent. Messages whose attachments are only on disk get
         /// copies with the bytes read in (the originals stay without, so memory does
-        /// not grow with every picture in a long chat). A picture whose file has gone
-        /// is left out, and the message says so.
+        /// not grow with every picture and PDF in a long chat). A document read as
+        /// text goes into the copy's text, ahead of the question. A picture or PDF
+        /// whose file has gone is left out, and so is a PDF when the model cannot
+        /// read PDFs; the message tells the AI so.
         /// </summary>
-        internal static List<ChatMessage> WithImageData(List<ChatMessage> window, string dir)
+        internal static List<ChatMessage> WithAttachmentData(List<ChatMessage> window, string dir, bool readsPdf)
         {
             var result = new List<ChatMessage>(window.Count);
             foreach (var m in window)
             {
-                if (!m.HasImages || m.Images.All(i => i.Data != null)) { result.Add(m); continue; }
-                var images = new List<ImageAttachment>();
-                var missing = 0;
-                foreach (var i in m.Images)
+                if (m.Role != ChatRole.User || (!m.HasImages && !m.HasDocuments)) { result.Add(m); continue; }
+
+                var notes = new List<string>();
+                List<ImageAttachment> images = null;
+                if (m.HasImages)
                 {
-                    var data = i.Data ?? (dir == null ? null : ChatStore.LoadImage(dir, i));
-                    if (data == null) { missing++; continue; }
-                    images.Add(new ImageAttachment { Data = data, MimeType = i.MimeType, FileName = i.FileName, Width = i.Width, Height = i.Height, StoredFile = i.StoredFile });
+                    images = new List<ImageAttachment>();
+                    var missing = 0;
+                    foreach (var i in m.Images)
+                    {
+                        var data = i.Data ?? (dir == null ? null : ChatStore.LoadImage(dir, i));
+                        if (data == null) { missing++; continue; }
+                        images.Add(new ImageAttachment { Data = data, MimeType = i.MimeType, FileName = i.FileName, Width = i.Width, Height = i.Height, StoredFile = i.StoredFile });
+                    }
+                    if (missing > 0) notes.Add(missing + (missing == 1 ? " attached picture is" : " attached pictures are") + " no longer available");
                 }
+
+                var text = new StringBuilder();
+                List<DocumentAttachment> docs = null;
+                if (m.HasDocuments)
+                {
+                    docs = new List<DocumentAttachment>();
+                    foreach (var d in m.Documents)
+                    {
+                        if (d.ExtractedText != null)
+                        {
+                            text.Append("--- Attached document: ").Append(d.FileName).Append(" ---\n")
+                                .Append(d.ExtractedText).Append("\n--- End of ").Append(d.FileName).Append(" ---\n\n");
+                            continue;
+                        }
+                        if (!readsPdf) { notes.Add(d.FileName + " was left out: this model cannot read PDFs"); continue; }
+                        var data = d.Data ?? (dir == null ? null : ChatStore.LoadDocument(dir, d));
+                        if (data == null) { notes.Add(d.FileName + " is no longer available"); continue; }
+                        docs.Add(new DocumentAttachment { FileName = d.FileName, Data = data, MimeType = d.MimeType, FileSize = d.FileSize, Pages = d.Pages, StoredFile = d.StoredFile });
+                    }
+                }
+
+                text.Append(m.Content);
+                foreach (var n in notes) text.Append("\n\n[").Append(n).Append(']');
                 result.Add(new ChatMessage
                 {
                     Role = m.Role,
-                    Content = missing == 0 ? m.Content
-                        : m.Content + "\n\n[" + missing + (missing == 1 ? " attached picture is" : " attached pictures are") + " no longer available]",
-                    Images = images.Count > 0 ? images : null,
-                    Documents = m.Documents,
+                    Content = text.ToString(),
+                    Images = images != null && images.Count > 0 ? images : null,
+                    Documents = docs != null && docs.Count > 0 ? docs : null,
                     AskedWhile = m.AskedWhile,
                     Timestamp = m.Timestamp
                 });
@@ -834,22 +940,22 @@ namespace Supervertaler.PromptEditor
             return result;
         }
 
-        // ─────────────────────────── pictures ───────────────────────────
+        // ─────────────────────────── attachments ───────────────────────────
 
-        /// <summary>Ctrl+V: a picture, or picture files copied in Explorer. False leaves the key to paste text.</summary>
-        internal bool PasteImages()
+        /// <summary>
+        /// Ctrl+V: a picture, or files copied in Explorer (pictures and documents).
+        /// False leaves the key to paste text.
+        /// </summary>
+        internal bool PasteAttachments()
         {
             try
             {
                 if (Clipboard.ContainsFileDropList())
                 {
                     var files = Clipboard.GetFileDropList().Cast<string>().ToList();
-                    if (files.Any(f => ChatImages.IsImageFile(f) || ChatImages.UnreadablePictureReason(f) != null))
-                    {
-                        AddImageFiles(files);
-                        return true;
-                    }
-                    return false;
+                    if (files.Count == 0) return false;
+                    _ = AddFilesAsync(files);
+                    return true;
                 }
                 if (Clipboard.ContainsImage())
                 {
@@ -869,16 +975,19 @@ namespace Supervertaler.PromptEditor
             return false;
         }
 
-        private void ChooseImages()
+        private void ChooseFiles()
         {
             using (var d = new OpenFileDialog
             {
-                Title = "Attach pictures",
-                Filter = "Pictures|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.tif;*.tiff|All files|*.*",
+                Title = "Attach pictures or documents",
+                Filter = "Pictures and documents|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.tif;*.tiff;*.pdf;*.docx;*.doc;*.rtf;*.xlsx;*.xls;*.csv;*.tsv;*.pptx;*.ppt;*.txt;*.md;*.html;*.htm;*.xml;*.json;*.tmx;*.xliff;*.xlf;*.sdlxliff;*.mqxliff;*.tbx"
+                       + "|Pictures|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.tif;*.tiff"
+                       + "|Documents|*.pdf;*.docx;*.doc;*.rtf;*.xlsx;*.xls;*.csv;*.tsv;*.pptx;*.ppt;*.txt;*.md;*.html;*.htm;*.xml;*.json;*.tmx;*.xliff;*.xlf;*.sdlxliff;*.mqxliff;*.tbx"
+                       + "|All files|*.*",
                 Multiselect = true
             })
             {
-                if (d.ShowDialog(FindForm()) == DialogResult.OK) AddImageFiles(d.FileNames);
+                if (d.ShowDialog(FindForm()) == DialogResult.OK) _ = AddFilesAsync(d.FileNames);
             }
         }
 
@@ -890,31 +999,155 @@ namespace Supervertaler.PromptEditor
 
         private void OnDragDrop(object sender, DragEventArgs e)
         {
-            if (e.Data.GetData(DataFormats.FileDrop) is string[] files) { AddImageFiles(files); return; }
+            if (e.Data.GetData(DataFormats.FileDrop) is string[] files) { _ = AddFilesAsync(files); return; }
             if (e.Data.GetData(DataFormats.Bitmap) is Image img) AddImage(img, "dropped");
         }
 
-        /// <summary>Adds picture files; says what was left out and why, in one line.</summary>
-        internal void AddImageFiles(IEnumerable<string> paths)
+        /// <summary>One file read off the window's thread: a picture, a PDF, a text document, or why not.</summary>
+        private sealed class Read
+        {
+            public ImageAttachment Image;
+            public DocumentAttachment Document;
+            public string Problem;
+            public bool NotSupported;
+        }
+
+        /// <summary>
+        /// Adds pictures and documents. The files are read off the window's thread
+        /// (a 20 MB spreadsheet takes a while), then added here, within the limits;
+        /// one line says what was left out and why. Returns when they are added.
+        /// </summary>
+        internal Task AddFilesAsync(IEnumerable<string> paths)
+        {
+            var list = paths.ToList();
+            if (list.Count == 0) return Task.CompletedTask;
+            _adding = true;
+            Status("Reading " + (list.Count == 1 ? Path.GetFileName(list[0]) : list.Count + " files") + "…");
+
+            // As with a reply: the result is handed back to the window's thread
+            // explicitly. Relying on await to come back put the thumbnails on a
+            // worker thread in testing, and Windows then refused later windows.
+            var done = new TaskCompletionSource<bool>();
+            Task.Run(() => list.Select(ReadFile).ToList()).ContinueWith(t =>
+            {
+                var posted = OnUi(() =>
+                {
+                    try
+                    {
+                        _adding = false;
+                        if (t.Status == TaskStatus.RanToCompletion) AddReads(t.Result);
+                        else Status("The files could not be read: " + (t.Exception?.InnerException?.Message ?? "unknown error"), problem: true);
+                    }
+                    catch (Exception ex)
+                    {
+                        Status("The files could not be added: " + ex.Message, problem: true);
+                    }
+                    finally
+                    {
+                        done.TrySetResult(true);
+                    }
+                });
+                if (!posted) done.TrySetResult(false); // the window was closed meanwhile
+            }, TaskScheduler.Default);
+            return done.Task;
+        }
+
+        private void AddReads(List<Read> reads)
         {
             var problems = new List<string>();
-            var others = 0;
-            foreach (var path in paths)
+            var unsupported = 0;
+            foreach (var r in reads)
+            {
+                if (r.NotSupported) { unsupported++; continue; }
+                if (r.Problem != null) { problems.Add(r.Problem); continue; }
+                if (r.Image != null)
+                {
+                    if (_pending.Count >= ChatImages.MaxPerMessage) { problems.Add("At most " + ChatImages.MaxPerMessage + " pictures per message."); continue; }
+                    _pending.Add(r.Image);
+                }
+                else if (r.Document != null)
+                {
+                    if (_pendingDocs.Count >= MaxDocsPerMessage) { problems.Add("At most " + MaxDocsPerMessage + " documents per message."); continue; }
+                    var pdfBytes = _pendingDocs.Where(d => d.Data != null).Sum(d => (long)d.Data.Length) + (r.Document.Data?.Length ?? 0);
+                    if (pdfBytes > MaxPdfBytesPerMessage)
+                    {
+                        problems.Add(r.Document.FileName + " left out: the PDFs in one message can be " + (MaxPdfBytesPerMessage / (1024 * 1024)) + " MB together.");
+                        continue;
+                    }
+                    _pendingDocs.Add(r.Document);
+                }
+            }
+            if (unsupported > 0)
+                problems.Add(unsupported == 1 ? "One file is of a kind that cannot be attached." : unsupported + " files are of a kind that cannot be attached.");
+            if (_pendingDocs.Any(d => d.Data != null) && !ProviderReadsPdf(CurrentProvider))
+                problems.Add(CurrentProvider + " models cannot read PDFs here; choose Anthropic, OpenAI or Google above before sending.");
+
+            _sizeWarned = false;
+            RefreshStrip();
+            if (problems.Count > 0) Status(string.Join("  ", problems.Distinct()), problem: true);
+            else if (_pending.Count + _pendingDocs.Count > 0) Status(PendingLine());
+            FocusInput();
+        }
+
+        /// <summary>Reads one file. Runs off the window's thread: touches no control and no field.</summary>
+        private static Read ReadFile(string path)
+        {
+            try
             {
                 var reason = ChatImages.UnreadablePictureReason(path);
-                if (reason != null) { problems.Add(reason); continue; }
-                if (!ChatImages.IsImageFile(path)) { others++; continue; }
-                if (_pending.Count >= ChatImages.MaxPerMessage) { problems.Add("At most " + ChatImages.MaxPerMessage + " pictures per message."); break; }
-                var img = ChatImages.FromFile(path, out var problem);
-                if (img == null) problems.Add(problem);
-                else _pending.Add(img);
+                if (reason != null) return new Read { Problem = reason };
+
+                if (ChatImages.IsImageFile(path))
+                {
+                    var img = ChatImages.FromFile(path, out var problem);
+                    return img != null ? new Read { Image = img } : new Read { Problem = problem };
+                }
+
+                var name = Path.GetFileName(path);
+                if (string.Equals(Path.GetExtension(path), ".pdf", StringComparison.OrdinalIgnoreCase))
+                {
+                    var info = new FileInfo(path);
+                    if (info.Length > MaxPdfBytesPerMessage)
+                        return new Read { Problem = name + " is larger than " + (MaxPdfBytesPerMessage / (1024 * 1024)) + " MB." };
+                    var bytes = File.ReadAllBytes(path);
+                    if (!ChatDocumentText.LooksLikePdf(bytes)) return new Read { Problem = name + " is not a PDF file." };
+                    return new Read
+                    {
+                        Document = new DocumentAttachment
+                        {
+                            FileName = name, Data = bytes, MimeType = "application/pdf",
+                            FileSize = bytes.Length, Pages = ChatDocumentText.CountPdfPages(bytes)
+                        }
+                    };
+                }
+
+                // memoQ's own bilingual files are XLIFF inside.
+                var asText = string.Equals(Path.GetExtension(path), ".mqxliff", StringComparison.OrdinalIgnoreCase)
+                    ? CopyAs(path, ".xliff") : null;
+                try
+                {
+                    var source = asText ?? path;
+                    if (!ChatDocumentText.IsDocumentFile(source)) return new Read { NotSupported = true };
+                    var text = ChatDocumentText.ExtractText(source);
+                    return new Read { Document = new DocumentAttachment { FileName = name, ExtractedText = text, FileSize = new FileInfo(path).Length } };
+                }
+                finally
+                {
+                    if (asText != null) try { File.Delete(asText); } catch { }
+                }
             }
-            if (others > 0)
-                problems.Add(others == 1 ? "One file is not a picture; documents can be attached in a later version."
-                                         : others + " files are not pictures; documents can be attached in a later version.");
-            RefreshStrip();
-            if (problems.Count > 0) Status(string.Join("  ", problems), problem: true);
-            else if (_pending.Count > 0) Status(PendingLine());
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidOperationException
+                                       || ex is NotSupportedException || ex is System.Xml.XmlException || ex is InvalidDataException)
+            {
+                return new Read { Problem = Path.GetFileName(path) + ": " + ex.Message };
+            }
+        }
+
+        private static string CopyAs(string path, string extension)
+        {
+            var temp = Path.Combine(Path.GetTempPath(), "sv-chat-" + Guid.NewGuid().ToString("N") + extension);
+            File.Copy(path, temp);
+            return temp;
         }
 
         private void AddImage(Image source, string name)
@@ -927,15 +1160,31 @@ namespace Supervertaler.PromptEditor
             var img = ChatImages.From(source, name, out var problem);
             if (img == null) { Status(problem, problem: true); return; }
             _pending.Add(img);
+            _sizeWarned = false;
             RefreshStrip();
             Status(PendingLine());
             FocusInput();
         }
 
-        private string PendingLine() =>
-            (_pending.Count == 1 ? "1 picture" : _pending.Count + " pictures") + " will go with your next message.";
+        private string PendingLine()
+        {
+            var parts = new List<string>();
+            if (_pending.Count > 0) parts.Add(_pending.Count == 1 ? "1 picture" : _pending.Count + " pictures");
+            if (_pendingDocs.Count > 0) parts.Add(_pendingDocs.Count == 1 ? "1 document" : _pendingDocs.Count + " documents");
+            return string.Join(" and ", parts) + " will go with your next message.";
+        }
 
-        /// <summary>The thumbnails under the box, each with ✕ to take it off again.</summary>
+        /// <summary>What a document chip says under its name.</summary>
+        internal static string DocumentDetail(DocumentAttachment d)
+        {
+            var size = ChatDocumentText.FormatFileSize(d.FileSize);
+            if (d.Data != null || d.StoredFile != null)
+                return d.Pages > 0 ? d.Pages + (d.Pages == 1 ? " page · " : " pages · ") + size : "PDF · " + size;
+            var words = (d.ExtractedText?.Length ?? 0) / 6;
+            return "≈ " + words.ToString("N0", CultureInfo.CurrentCulture) + " words";
+        }
+
+        /// <summary>The attachments under the box, each with ✕ to take it off again.</summary>
         private void RefreshStrip()
         {
             _attachStrip.SuspendLayout();
@@ -948,13 +1197,27 @@ namespace Supervertaler.PromptEditor
                 pic.Disposed += (s, e) => thumb?.Dispose();
                 var remove = new LinkLabel { Text = "✕ remove", AutoSize = true, Location = new Point(4, 57), LinkColor = SystemColors.HotTrack };
                 var captured = img;
-                remove.LinkClicked += (s, e) => { _pending.Remove(captured); RefreshStrip(); Status(_pending.Count > 0 ? PendingLine() : Hint); };
+                remove.LinkClicked += (s, e) => { _pending.Remove(captured); _sizeWarned = false; RefreshStrip(); Status(_pending.Count + _pendingDocs.Count > 0 ? PendingLine() : Hint); };
                 _tips.SetToolTip(pic, img.FileName + " (" + img.Width + " × " + img.Height + ")");
                 chip.Controls.Add(pic);
                 chip.Controls.Add(remove);
                 _attachStrip.Controls.Add(chip);
             }
-            _attachStrip.Visible = _pending.Count > 0;
+            foreach (var doc in _pendingDocs)
+            {
+                var chip = new Panel { Width = 190, Height = 74, Margin = new Padding(0, 0, 6, 0), BackColor = SystemColors.Window };
+                var title = new Label { Text = "📄 " + doc.FileName, AutoEllipsis = true, Bounds = new Rectangle(4, 6, 182, 20) };
+                var detail = new Label { Text = DocumentDetail(doc), ForeColor = SystemColors.GrayText, Bounds = new Rectangle(4, 28, 182, 20) };
+                var remove = new LinkLabel { Text = "✕ remove", AutoSize = true, Location = new Point(4, 52), LinkColor = SystemColors.HotTrack };
+                var captured = doc;
+                remove.LinkClicked += (s, e) => { _pendingDocs.Remove(captured); _sizeWarned = false; RefreshStrip(); Status(_pending.Count + _pendingDocs.Count > 0 ? PendingLine() : Hint); };
+                _tips.SetToolTip(title, doc.FileName);
+                chip.Controls.Add(title);
+                chip.Controls.Add(detail);
+                chip.Controls.Add(remove);
+                _attachStrip.Controls.Add(chip);
+            }
+            _attachStrip.Visible = _pending.Count + _pendingDocs.Count > 0;
             _attachStrip.ResumeLayout();
         }
 
@@ -1080,6 +1343,7 @@ namespace Supervertaler.PromptEditor
         {
             private readonly Label _who;
             private readonly FlowLayoutPanel _pics;
+            private readonly FlowLayoutPanel _docs;
             private readonly ChatTextBox _text;
             private readonly FlowLayoutPanel _links;
 
@@ -1129,6 +1393,29 @@ namespace Supervertaler.PromptEditor
                     Controls.Add(_pics);
                 }
 
+                if (m.HasDocuments)
+                {
+                    _docs = new FlowLayoutPanel { AutoSize = true, WrapContents = true, BackColor = BackColor, Margin = Padding.Empty };
+                    var dir = owner._currentDir;
+                    foreach (var d in m.Documents)
+                    {
+                        var label = "📄 " + d.FileName + "  (" + DocumentDetail(d) + ")";
+                        var file = d.StoredFile != null && dir != null ? Path.Combine(dir, ChatStore.FilesFolder, d.StoredFile) : null;
+                        if (file != null && File.Exists(file))
+                        {
+                            var link = new LinkLabel { Text = label, AutoSize = true, Margin = new Padding(0, 0, 12, 4), LinkColor = SystemColors.HotTrack };
+                            // Our own saved copy (a .pdf we wrote): open it in the PDF reader.
+                            link.LinkClicked += (s, e) => { try { System.Diagnostics.Process.Start(file); } catch { } };
+                            _docs.Controls.Add(link);
+                        }
+                        else
+                        {
+                            _docs.Controls.Add(new Label { Text = label, AutoSize = true, Margin = new Padding(0, 0, 12, 4) });
+                        }
+                    }
+                    Controls.Add(_docs);
+                }
+
                 _text = new ChatTextBox { BackColor = BackColor };
                 var shown = string.IsNullOrEmpty(m.DisplayContent) ? m.Content : m.DisplayContent;
                 if (mine) _text.Text = shown ?? "";
@@ -1164,6 +1451,12 @@ namespace Supervertaler.PromptEditor
                     _pics.MaximumSize = new Size(Math.Max(50, Width - Padding.Horizontal), 0);
                     _pics.Location = new Point(Padding.Left, y);
                     y = _pics.Bottom + 2;
+                }
+                if (_docs != null)
+                {
+                    _docs.MaximumSize = new Size(Math.Max(50, Width - Padding.Horizontal), 0);
+                    _docs.Location = new Point(Padding.Left, y);
+                    y = _docs.Bottom + 2;
                 }
                 _text.Location = new Point(Padding.Left, y);
                 _links.Location = new Point(Padding.Left - 3, _text.Bottom);

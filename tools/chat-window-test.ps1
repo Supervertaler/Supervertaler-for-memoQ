@@ -18,6 +18,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $MemoQPath = 'C:\Program Files\memoQ\memoQ-12'
 $EditorExe = Join-Path $Root 'src\Supervertaler.PromptEditor\bin\Release\Supervertaler.PromptEditor.exe'
+# Another build of the editor, for when bin\Release is in use (someone is trying it out).
+if ($env:SV_CHAT_TEST_EXE) { $EditorExe = $env:SV_CHAT_TEST_EXE }
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -36,6 +38,17 @@ $script:probed = @{}
 })
 
 $fails = 0
+
+# The test's windows are off-screen, but showing a window takes the keyboard
+# focus: keys typed meanwhile in the user's own window would land here (an Esc
+# stopped a reply in one run). Each Show gives the focus straight back.
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class Fg { [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); }'
+$script:userWindow = [Fg]::GetForegroundWindow()
+function GiveFocusBack { if ($script:userWindow -ne [IntPtr]::Zero) { [void][Fg]::SetForegroundWindow($script:userWindow) } }
+
+# The picture tests use the clipboard; the user's text on it is put back at the end.
+$clipboardText = $null
+try { if ([Windows.Forms.Clipboard]::ContainsText()) { $clipboardText = [Windows.Forms.Clipboard]::GetText() } } catch { }
 function Check($ok, $label) {
     if (-not $ok) { $script:fails++ }
     Write-Host "$(if ($ok) {'PASS'} else {'FAIL'}) $label"
@@ -140,6 +153,7 @@ $form.Opacity = 0
 $form.ShowInTaskbar = $false
 $form.Controls.Add($chatPanel)
 $form.Show()
+GiveFocusBack
 
 function F2($obj, $name) { $pt.GetField($name, $Inst).GetValue($obj) }
 function F($name) { F2 $chatPanel $name }
@@ -163,6 +177,11 @@ function Lines($dir) { @(Get-Content -LiteralPath (Join-Path $dir 'messages.json
 function Status { (F '_status').Text }
 
 $chats = Join-Path $work 'data\memoq\chats'
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class GuiCount { [DllImport("user32.dll")] public static extern int GetGuiResources(IntPtr h, int flags); }'
+function Handles($label) {
+    $h = [Diagnostics.Process]::GetCurrentProcess().Handle
+    Write-Host ("      [handles] {0}: USER {1}, GDI {2}" -f $label, [GuiCount]::GetGuiResources($h, 1), [GuiCount]::GetGuiResources($h, 0))
+}
 
 # 1. A first question.
 Ask 'What is schroefdraad in English?'
@@ -182,6 +201,7 @@ Check ($rtb.Text -match 'schroefdraad is a screw thread' -and $rtb.Text -notmatc
 $info = Get-Content -Raw (Join-Path $dir 'chat.json') | ConvertFrom-Json
 Check ($info.provider -eq 'OpenAI-compatible' -and $info.model -eq 'fake-model') "model saved with the chat ($($info.provider) / $($info.model))"
 
+Handles '# 2. A follow-up'
 # 2. A follow-up goes with the earlier question and answer.
 Ask 'And moer?'
 $req2 = Get-Content -Raw "$work\requests\req2.json" | ConvertFrom-Json
@@ -189,6 +209,7 @@ $roles = ($req2.messages | ForEach-Object { $_.role }) -join ','
 Check ($roles -eq 'system,user,assistant,user') "follow-up sent with the conversation ($roles)"
 Check ((Lines $dir).Count -eq 4) "four lines saved"
 
+Handles '# 3. Stop.'
 # 3. Stop.
 (F '_input').Text = 'PLEASE_WAIT slow question'
 Call 'SendTyped'
@@ -221,6 +242,7 @@ $notes = (Blocks 'NoteBlock') | ForEach-Object { ($_.Controls[0].Controls | ForE
 Check (($notes -join '|') -match 'Not answered.*Retry') "Not answered + Retry shown: $($notes -join '|')"
 Check ((F '_status').ForeColor.ToArgb() -ne [Drawing.SystemColors]::GrayText.ToArgb()) "the error is shown as a problem: $(Status)"
 
+Handles '# 6. A new chat'
 # 6. A new chat, then the first one reopened from the list.
 Call 'NewChat'
 Check ((F '_currentDir') -eq $null -and (Blocks 'MessageBlock').Count -eq 0) "New chat starts empty"
@@ -245,6 +267,7 @@ $window = $t.GetMethod('Window', $Static).Invoke($null, [object[]]@(,$list))
 Check ($window.Count -le 12 -and $window[0].Role.ToString() -eq 'User') "window: $($window.Count) messages, first is a question ($($window[0].Content))"
 Check ($window[$window.Count - 1].Content -eq "m28`n`nm30") "two questions in a row joined: $($window[$window.Count - 1].Content -replace "`n", '\n')"
 
+Handles '# 8. A 10,000-message'
 # 8. A 10,000-message chat opens quickly and draws only the newest 50.
 $store = $editor.GetType('Supervertaler.Core.ChatStore')
 $infoT = $editor.GetType('Supervertaler.Core.ChatInfo')
@@ -266,7 +289,20 @@ Check ($ms -lt 5000) "10,000-message chat opened in $ms ms"
 Call 'ShowEarlier'
 Check ((Blocks 'MessageBlock').Count -eq 100) "Show more adds 50 ($((Blocks 'MessageBlock').Count))"
 
+Handles '# 9. Pictures:'
 # 9. Pictures: paste, files, the limits, sending, sending again from disk, a lost file.
+function PendingDocs { $pt.GetField('_pendingDocs', $Inst).GetValue($chatPanel) }
+function AddFiles([string[]]$files) {
+    $task = $pt.GetMethod('AddFilesAsync', $Inst).Invoke($chatPanel, [object[]]@(,$files))
+    Pump { $task.IsCompleted } 30
+    if ($task.IsFaulted) { Write-Host "      AddFilesAsync failed: $($task.Exception.InnerException)" }
+}
+function ClearPending {
+    $pt.GetField('_pendingDocs', $Inst).GetValue($chatPanel).Clear()
+    $pt.GetField('_pending', $Inst).GetValue($chatPanel).Clear()
+    $pt.GetMethod('RefreshStrip', $Inst).Invoke($chatPanel, @()) | Out-Null
+}
+
 Call 'NewChat'
 function Pending { (F '_pending') }
 function LastRequest { Get-Content -Raw -Encoding UTF8 "$work\requests\req$($fake.Count).json" }
@@ -282,7 +318,7 @@ $g.DrawString('schroefdraad', (New-Object Drawing.Font('Arial', 120)), [Drawing.
 $g.Dispose()
 [Windows.Forms.Clipboard]::SetImage($big)
 $big.Dispose()
-$pasted = $pt.GetMethod('PasteImages', $Inst).Invoke($chatPanel, @())
+$pasted = $pt.GetMethod('PasteAttachments', $Inst).Invoke($chatPanel, @())
 Check ($pasted -and (Pending).Count -eq 1) "Ctrl+V with a picture on the clipboard adds it ($((Pending).Count))"
 $p0 = (Pending)[0]
 Check ($p0.Width -eq 1600 -and $p0.Height -eq 1200) "a 4000 x 3000 screenshot is shrunk to $($p0.Width) x $($p0.Height)"
@@ -295,18 +331,19 @@ $s = New-Object Drawing.Bitmap(300, 200); $gs = [Drawing.Graphics]::FromImage($s
 $s.Save($png, [Drawing.Imaging.ImageFormat]::Png); $s.Dispose()
 $txt = Join-Path $work 'notes.txt'; Set-Content -LiteralPath $txt -Value 'hello'
 $webp = Join-Path $work 'photo.webp'; [IO.File]::WriteAllBytes($webp, [byte[]](1..50))
-$pt.GetMethod('AddImageFiles', $Inst).Invoke($chatPanel, [object[]]@(,[string[]]@($png, $txt, $webp))) | Out-Null
+AddFiles @($png, $txt, $webp)
 Check ((Pending).Count -eq 2) "a dropped or chosen picture file is added ($((Pending).Count) waiting)"
-Check ((Status) -match 'WEBP' -and (Status) -match 'not a picture') "WebP and the text file are explained: $(Status)"
+Check ((Status) -match 'WEBP' -and (PendingDocs).Count -eq 1) "WebP is explained, and the text file becomes a document: $(Status)"
 
 # Picture files copied in Explorer, then pasted.
 $list = New-Object Collections.Specialized.StringCollection
 [void]$list.Add($png)
 [Windows.Forms.Clipboard]::SetFileDropList($list)
-$pasted = $pt.GetMethod('PasteImages', $Inst).Invoke($chatPanel, @())
+$pasted = $pt.GetMethod('PasteAttachments', $Inst).Invoke($chatPanel, @())
+Pump { (Pending).Count -ge 3 } 10   # files are read off the window's thread
 Check ($pasted -and (Pending).Count -eq 3) "Ctrl+V of a picture file copied in Explorer adds it ($((Pending).Count))"
 [Windows.Forms.Clipboard]::SetText('plain text')
-$pasted = $pt.GetMethod('PasteImages', $Inst).Invoke($chatPanel, @())
+$pasted = $pt.GetMethod('PasteAttachments', $Inst).Invoke($chatPanel, @())
 Check (-not $pasted) "Ctrl+V with text on the clipboard is left to paste the text"
 
 # Send: the pictures go to the AI, and are saved as files, not inside the chat file.
@@ -332,7 +369,7 @@ Check ((Count (LastRequest) 'data:image/') -eq 3) "a follow-up still carries the
 
 # A picture on its own.
 [Windows.Forms.Clipboard]::SetImage((New-Object Drawing.Bitmap(50, 50)))
-$pt.GetMethod('PasteImages', $Inst).Invoke($chatPanel, @()) | Out-Null
+$pt.GetMethod('PasteAttachments', $Inst).Invoke($chatPanel, @()) | Out-Null
 SendText ''
 $req = LastRequest | ConvertFrom-Json
 $lastUser = $req.messages[-1]
@@ -355,11 +392,12 @@ Check (@($labels | Where-Object { $_ -is [Windows.Forms.PictureBox] }).Count -ge
 
 # At most 10 per message.
 $many = @(); for ($i = 0; $i -lt 12; $i++) { $f = Join-Path $work "pic$i.png"; Copy-Item $png $f; $many += $f }
-$pt.GetMethod('AddImageFiles', $Inst).Invoke($chatPanel, [object[]]@(,[string[]]$many)) | Out-Null
+AddFiles $many
 Check ((Pending).Count -eq 10 -and (Status) -match 'At most 10') "at most 10 pictures per message ($((Pending).Count)): $(Status)"
 # (Through reflection directly: a PowerShell function would hand back the items, not the list.)
 $pt.GetField('_pending', $Inst).GetValue($chatPanel).Clear(); $pt.GetMethod('RefreshStrip', $Inst).Invoke($chatPanel, @()) | Out-Null
 
+Handles '# Scale: a chat of 200'
 # Scale: a chat of 200 messages, each with a 1600 x 1200 picture, opens drawing only 50.
 $photo = New-Object Drawing.Bitmap(1600, 1200)
 $gp = [Drawing.Graphics]::FromImage($photo); $gp.Clear([Drawing.Color]::Teal); $gp.Dispose()
@@ -391,6 +429,98 @@ $sumReq = LastRequest | ConvertFrom-Json
 $shape = ($sumReq.messages | ForEach-Object { if ($_.content -is [string]) { $_.role[0] } else { "$($_.role[0])$(@($_.content | Where-Object { $_.type -eq 'image_url' }).Count)" } }) -join ' '
 Check ((Count (LastRequest) 'data:image/') -le 6) "only the pictures in the last 12 messages are sent ($((Count (LastRequest) 'data:image/'))): $shape"
 
+Handles '# 10. Documents:'
+# 10. Documents: PDFs kept as files, others read as text, limits, the size warning.
+Call 'NewChat'
+$pdfText = "%PDF-1.4`n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj`n2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj`n3 0 obj << /Type /Page >> endobj`n4 0 obj << /Type /Page >> endobj`n%%EOF"
+$pdf = Join-Path $work 'style guide.pdf'; [IO.File]::WriteAllText($pdf, $pdfText, [Text.Encoding]::ASCII)
+$fakePdf = Join-Path $work 'broken.pdf'; [IO.File]::WriteAllText($fakePdf, 'not really a pdf')
+
+Add-Type -AssemblyName System.IO.Compression
+$docx = Join-Path $work 'terms.docx'
+$zs = [IO.File]::Create($docx); $zip = New-Object IO.Compression.ZipArchive($zs, [IO.Compression.ZipArchiveMode]::Create)
+$e = $zip.CreateEntry('word/document.xml'); $w = New-Object IO.StreamWriter($e.Open())
+$w.Write('<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Schroefdraad means screw thread.</w:t></w:r></w:p></w:body></w:document>')
+$w.Dispose(); $zip.Dispose(); $zs.Dispose()
+$tmx = Join-Path $work 'memory.tmx'
+Set-Content -LiteralPath $tmx -Encoding UTF8 -Value '<?xml version="1.0"?><tmx version="1.4"><header srclang="nl"/><body><tu><tuv xml:lang="nl"><seg>moer</seg></tuv><tuv xml:lang="en"><seg>nut</seg></tuv></tu></body></tmx>'
+$mq = Join-Path $work 'job.mqxliff'
+Set-Content -LiteralPath $mq -Encoding UTF8 -Value '<?xml version="1.0"?><xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2"><file source-language="nl" target-language="en"><body><trans-unit id="1"><source>De bout met schroefdraad</source><target>The threaded bolt</target></trans-unit></body></file></xliff>'
+$exe = Join-Path $work 'setup.exe'; [IO.File]::WriteAllBytes($exe, [byte[]](1..10))
+
+AddFiles @($pdf, $fakePdf, $docx, $tmx, $mq, $exe)
+$docs = @(PendingDocs)
+Check ($docs.Count -eq 4) "PDF, Word, TMX and memoQ XLIFF added ($($docs.Count))"
+$p = $docs | Where-Object { $_.FileName -eq 'style guide.pdf' }
+Check ($p.Data -ne $null -and $p.MimeType -eq 'application/pdf' -and $p.Pages -eq 2 -and $p.ExtractedText -eq $null) "the PDF is kept as the file itself (2 pages), not as text"
+$d = $docs | Where-Object { $_.FileName -eq 'terms.docx' }
+Check ($d.ExtractedText -match 'Schroefdraad means screw thread') "the Word file is read as text"
+Check (($docs | Where-Object { $_.FileName -eq 'memory.tmx' }).ExtractedText -match 'moer' -and ($docs | Where-Object { $_.FileName -eq 'job.mqxliff' }).ExtractedText -match 'threaded bolt') "TMX and memoQ XLIFF are read as text"
+Check ((Status) -match 'broken.pdf' -and (Status) -match 'cannot be attached') "a fake PDF and an .exe are explained: $(Status)"
+Check ((Status) -match 'cannot read PDFs') "and it warns that this model cannot read PDFs"
+$chips = @((F '_attachStrip').Controls)
+Check ($chips.Count -eq 4 -and (($chips | ForEach-Object { ($_.Controls | ForEach-Object Text) -join ' ' }) -join '|') -match '2 pages') "four chips under the box, the PDF's says 2 pages"
+
+# This model (an OpenAI-compatible server) cannot read PDFs: refused before sending.
+$before = $fake.Count
+(F '_input').Text = 'What does the guide say?'
+Call 'SendTyped'
+Pump { $false } 0.5
+Check ($fake.Count -eq $before -and (Status) -match 'cannot read PDFs' -and (PendingDocs).Count -eq 4) "a PDF is not sent to a model that cannot read it; nothing is lost"
+
+# Without the PDF: the documents' text goes ahead of the question.
+$pdfDoc = @(PendingDocs) | Where-Object { $_.Data -ne $null }
+[void]$pt.GetField('_pendingDocs', $Inst).GetValue($chatPanel).Remove($pdfDoc)
+$pt.GetMethod('RefreshStrip', $Inst).Invoke($chatPanel, @()) | Out-Null
+SendText 'Check my terms against these.'
+$req = LastRequest | ConvertFrom-Json
+$user = $req.messages[-1].content
+Check ($user -match '--- Attached document: terms.docx ---' -and $user -match 'Schroefdraad means screw thread' -and $user -match 'Check my terms against these.$') "the documents' text is sent ahead of the question"
+$cdir = F '_currentDir'
+$saved = (Lines $cdir)[0] | ConvertFrom-Json
+Check ($saved.content -eq 'Check my terms against these.' -and $saved.documents.Count -eq 3) "saved: your question as typed, with its three documents"
+$qBlock = (Blocks 'MessageBlock')[0]
+$docLabels = @($qBlock.Controls | Where-Object { $_ -is [Windows.Forms.FlowLayoutPanel] } | ForEach-Object { $_.Controls } | ForEach-Object Text)
+Check (($docLabels -join '|') -match 'terms.docx' -and ($docLabels -join '|') -match 'words') "your message lists its documents: $($docLabels -join ' | ')"
+SendText 'And the TMX?'
+Check ((LastRequest) -match 'Attached document: memory.tmx') "a follow-up still carries the documents"
+
+# A PDF in the conversation, then a model that cannot read PDFs: left out, and the AI is told.
+$withPdf = [Activator]::CreateInstance($cm); $withPdf.Role = [Enum]::Parse($roleT, 'User'); $withPdf.Content = 'Read this'
+$docT = $editor.GetType('Supervertaler.Core.Models.DocumentAttachment')
+$da = [Activator]::CreateInstance($docT); $da.FileName = 'guide.pdf'; $da.Data = [IO.File]::ReadAllBytes($pdf); $da.MimeType = 'application/pdf'; $da.Pages = 2
+$dl = [Activator]::CreateInstance([Collections.Generic.List``1].MakeGenericType($docT)); $dl.Add($da); $withPdf.Documents = $dl
+$store.GetMethod('Append').Invoke($null, [object[]]@($cdir, $withPdf))
+Check ($da.StoredFile -like '*.pdf' -and (Test-Path (Join-Path $cdir "files\$($da.StoredFile)"))) "a PDF is saved once as a file beside the chat ($($da.StoredFile))"
+$one = [Activator]::CreateInstance([Collections.Generic.List``1].MakeGenericType($cm))
+$loadArgs = [object[]]@($cdir, 0)
+$loaded = $store.GetMethod('Load').Invoke($null, $loadArgs)
+$one.Add($loaded[$loaded.Count - 1])
+$sendable = $pt.GetMethod('WithAttachmentData', $Static).Invoke($null, [object[]]@($one, $cdir, $true))
+Check ($sendable[0].Documents[0].Data.Length -eq (Get-Item $pdf).Length) "for a model that reads PDFs the file is read back from disk"
+$sendable = $pt.GetMethod('WithAttachmentData', $Static).Invoke($null, [object[]]@($one, $cdir, $false))
+Check ($sendable[0].Documents -eq $null -and $sendable[0].Content -match 'left out: this model cannot read PDFs') "for one that cannot, it is left out and the AI is told"
+
+# Limits: 5 documents per message.
+$six = @(); for ($i = 0; $i -lt 6; $i++) { $f = Join-Path $work "note$i.txt"; Set-Content -LiteralPath $f -Value "note $i"; $six += $f }
+AddFiles $six
+Check ((PendingDocs).Count -eq 5 -and (Status) -match 'At most 5 documents') "at most 5 documents per message ($((PendingDocs).Count))"
+ClearPending
+
+# The size warning: big documents are sent again with every question.
+$bigText = 'woord ' * 30000   # 180,000 characters each
+$bigs = @(); for ($i = 0; $i -lt 3; $i++) { $f = Join-Path $work "big$i.txt"; [IO.File]::WriteAllText($f, $bigText); $bigs += $f }
+AddFiles $bigs
+$before = $fake.Count
+(F '_input').Text = 'Summarise these'
+Call 'SendTyped'
+Pump { $false } 0.3
+Check ($fake.Count -eq $before -and (Status) -match 'Click Send again') "big documents: a warning first, nothing sent: $(Status)"
+Call 'SendTyped'
+Pump { -not (Busy) } 30
+Check ($fake.Count -eq $before + 1) "the second click sends"
+
+Handles '# ---- the chat inside the edi'
 # ---- the chat inside the editor window: wide, narrow, popped out --------------
 # The real editor window, off-screen. Closing it writes the user's real
 # window.txt (its size and dividers), so that file is put back afterwards.
@@ -405,6 +535,7 @@ try {
     $main.ShowInTaskbar = $false
     $main.Size = New-Object Drawing.Size(1900, 1000)
     $main.Show()
+    GiveFocusBack
     Pump { $false } 1
 
     function M($name) { $mt.GetField($name, $Inst).GetValue($main) }
@@ -452,6 +583,7 @@ try {
 
     # Pop out, use it, put it back by closing the small window.
     MCall 'PopOutChat' @()
+    GiveFocusBack
     Pump { $false } 0.3
     $pop = M '_popout'
     $pop.Opacity = 0
@@ -472,6 +604,7 @@ try {
 
     # The editor closing while the chat is popped out closes the small window too.
     MCall 'PopOutChat' @()
+    GiveFocusBack
     Pump { $false } 0.3
     $pop = M '_popout'
     $pop.Opacity = 0
@@ -485,6 +618,7 @@ finally {
 }
 
 # ---- tidy up ------------------------------------------------------------------
+try { if ($clipboardText -ne $null) { [Windows.Forms.Clipboard]::SetText($clipboardText) } else { [Windows.Forms.Clipboard]::Clear() } } catch { }
 $form.Close()
 $form.Dispose()
 $fake.Stop()
