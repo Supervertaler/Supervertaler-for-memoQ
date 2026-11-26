@@ -1,4 +1,4 @@
-# Supervertaler Chat (the chat panel in the editor window): drives the real panel, off-screen,
+﻿# Supervertaler Chat (the chat panel in the editor window): drives the real panel, off-screen,
 # against a fake AI server on this computer, so no API key is used and nothing
 # is spent. Run it only through run-harness.ps1:
 #
@@ -573,6 +573,163 @@ $down = [IntPtr](-120 * 65536)   # one notch down, no keys held (wParam high wor
 Pump { $false } 0.3
 Check ($flow.VerticalScroll.Value -gt 0 -and (TextSize) -eq 150) "a plain mouse wheel over a message scrolls the chat (to $($flow.VerticalScroll.Value)) and leaves the size at 150%"
 SetSize 100
+
+# 12. memoQ context, from a fake memoQ bridge: segment, nearby rows, terms,
+#     SuperMemory, the whole document, the "asked while" tag, and when memoQ
+#     cannot be read (no preview tool, memoQ closed, memoQ too slow, Stop).
+Add-Type -TypeDefinition @'
+using System;
+using System.Net;
+using System.Text;
+using System.Threading;
+public sealed class FakeBridge
+{
+    private readonly HttpListener _l = new HttpListener();
+    public volatile int Active = 3;
+    public volatile int Rows = 10;
+    public volatile bool NoPreviewTool;
+    public volatile int DelayMs;
+    private int _unauthorised;
+    public int Unauthorised { get { return Volatile.Read(ref _unauthorised); } }
+    public FakeBridge(string prefix) { _l.Prefixes.Add(prefix); _l.Start(); new Thread(Run) { IsBackground = true }.Start(); }
+    public void Stop() { try { _l.Stop(); } catch { } }
+    private static string J(string s) { return s.Replace("\\", "\\\\").Replace("\"", "\\\""); }
+    private void Run()
+    {
+        while (_l.IsListening)
+        {
+            HttpListenerContext ctx;
+            try { ctx = _l.GetContext(); } catch { return; }
+            ThreadPool.QueueUserWorkItem(_ => Answer(ctx));
+        }
+    }
+    private void Answer(HttpListenerContext ctx)
+    {
+        try
+        {
+            if (DelayMs > 0) Thread.Sleep(DelayMs);
+            if (ctx.Request.Headers["Authorization"] != "Bearer test-token") { Interlocked.Increment(ref _unauthorised); Write(ctx, 401, "{\"error\":\"unauthorised\"}"); return; }
+            var path = ctx.Request.Url.AbsolutePath;
+            var q = ctx.Request.QueryString;
+            if (path == "/v1/active")
+            {
+                if (NoPreviewTool) { Write(ctx, 409, "{\"error\":\"The Supervertaler preview tool is not connected, so the active segment is unknown.\"}"); return; }
+                Write(ctx, 200, "{\"index\":" + Active + ",\"part\":{\"documentGuid\":\"g1\",\"documentName\":\"report.docx\",\"sourceLangCode\":\"nl\",\"targetLangCode\":\"en\",\"source\":\"Zin " + Active + " met schroefdraad en bout.\",\"target\":\"\"}}");
+                return;
+            }
+            if (path == "/v1/segments")
+            {
+                int offset = int.Parse(q["offset"] ?? "0"), limit = int.Parse(q["limit"] ?? "200");
+                var sb = new StringBuilder("{\"total\":" + Rows + ",\"segments\":[");
+                for (int i = offset; i < Math.Min(Rows, offset + limit); i++)
+                {
+                    if (i > offset) sb.Append(',');
+                    sb.Append("{\"index\":" + (i + 1) + ",\"source\":\"Zin " + (i + 1) + "\"" + (i < 2 ? ",\"target\":\"Sentence " + (i + 1) + "\"" : "") + "}");
+                }
+                Write(ctx, 200, sb.Append("]}").ToString());
+                return;
+            }
+            if (path == "/v1/terms") { Write(ctx, 200, "{\"terms\":[{\"source\":\"schroefdraad\",\"target\":\"screw thread\",\"forbidden\":false},{\"source\":\"bout\",\"target\":\"bolt\",\"forbidden\":false},{\"source\":\"moer\",\"target\":\"mother\",\"forbidden\":true}]}"); return; }
+            if (path == "/v1/supermemory-context") { Write(ctx, 200, "{\"available\":true,\"bank\":\"Engineering\",\"context\":\"Use UK spelling. Translate schroefdraad as screw thread.\"}"); return; }
+            Write(ctx, 404, "{\"error\":\"unknown\"}");
+        }
+        catch { }
+    }
+    private static void Write(HttpListenerContext ctx, int status, string body)
+    {
+        var b = Encoding.UTF8.GetBytes(body);
+        ctx.Response.StatusCode = status;
+        ctx.Response.ContentType = "application/json";
+        ctx.Response.OutputStream.Write(b, 0, b.Length);
+        ctx.Response.Close();
+    }
+}
+'@
+$bport = Get-Random -Minimum 41000 -Maximum 49000
+$bridge = New-Object FakeBridge("http://127.0.0.1:$bport/")
+$handshake = Join-Path $work 'data\memoq\runtime\bridge.json'
+New-Item -ItemType Directory -Force -Path (Split-Path $handshake) | Out-Null
+Set-Content -LiteralPath $handshake -Encoding UTF8 -Value ("{""port"":$bport,""token"":""test-token"",""pid"":$PID,""processName"":""powershell""}")
+function SystemPrompt { (LastRequest | ConvertFrom-Json).messages[0].content }
+function ContextLine { (F '_contextLine').Text }
+function Tick($name, $on) { (F $name).Checked = $on; Pump { $false } 0.1 }
+
+Call 'NewChat'
+SendText 'Is screw thread right here?'
+$sys = SystemPrompt
+Check ($sys -match 'Document: report.docx' -and $sys -match 'Languages: nl') "the project is sent (document, languages)"
+Check ($sys -match '# ACTIVE SEGMENT' -and $sys -match 'Segment 3 of 10' -and $sys -match 'Source: Zin 3 met schroefdraad') "the active segment is sent"
+Check ($sys -match '2\. Zin 2 → Sentence 2' -and $sys -match '8\. Zin 8 → \(empty\)' -and $sys -notmatch '9\. Zin 9') "with five rows each side ($([regex]::Matches($sys, '\n\d+\. Zin').Count) nearby)"
+Check ($sys -match 'schroefdraad → screw thread' -and $sys -match 'moer → mother  \(FORBIDDEN') "terms found in the segment are sent, forbidden ones marked"
+Check ($sys -match 'SUPERMEMORY \(memory bank "Engineering"\)' -and $sys -match 'Use UK spelling') "the SuperMemory notes are sent"
+Check ((ContextLine) -match 'Segment 3 of 10 in report.docx' -and (ContextLine) -match '3 terms' -and (ContextLine) -match 'SuperMemory \(Engineering\)') "the line under the chat says what was sent: $(ContextLine)"
+Check ($bridge.Unauthorised -eq 0) "every request to memoQ carried the bridge's token"
+$cdir = F '_currentDir'
+$q1 = (Lines $cdir)[0] | ConvertFrom-Json
+Check ($q1.askedWhile -eq 'segment 3 of 10' -and $q1.content -eq 'Is screw thread right here?') "the question is saved as typed, tagged with its segment"
+$userMsg = (LastRequest | ConvertFrom-Json).messages[-1].content
+Check ($userMsg -match '^\[Asked while segment 3 of 10 was active\]') "and sent with the tag: $($userMsg.Substring(0, 45))"
+
+# Another segment: only the part after ACTIVE SEGMENT changes (prompt caching keeps the rest).
+$stable1 = $sys.Substring(0, $sys.IndexOf('# ACTIVE SEGMENT'))
+$bridge.Active = 7
+SendText 'And this one?'
+$sys2 = SystemPrompt
+Check ($sys2.Substring(0, $sys2.IndexOf('# ACTIVE SEGMENT')) -eq $stable1 -and $sys2 -match 'Segment 7 of 10') "moving to segment 7 changes only the active part (the rest stays cacheable)"
+$req = LastRequest | ConvertFrom-Json
+Check ($req.messages[1].content -match '^\[Asked while segment 3' -and $req.messages[3].content -match '^\[Asked while segment 7') "each question keeps the segment it was asked on"
+
+# Untick: terms and SuperMemory go; the choice is remembered.
+Tick '_ctxTerms' $false; Tick '_ctxSuperMemory' $false
+SendText 'Without terms'
+$sys = SystemPrompt
+Check ($sys -notmatch 'TERMS FOUND' -and $sys -notmatch 'SUPERMEMORY' -and $sys -match 'Segment 7 of 10') "unticked: no terms, no SuperMemory, still the segment"
+Check ($shared.GetProperty('ChatContext', $Static).GetValue($null) -eq 'segment') "the choice is remembered ($($shared.GetProperty('ChatContext', $Static).GetValue($null)))"
+
+# The whole document; a long one is cut to its first 400 and last 100 rows.
+Tick '_ctxDocument' $true
+SendText 'Whole document please'
+Check ((SystemPrompt) -match '# DOCUMENT' -and (SystemPrompt) -match '\n10\. Zin 10\n') "the whole document is sent when ticked"
+$bridge.Rows = 1200
+SendText 'A long one'
+$sys = SystemPrompt
+$docRows = [regex]::Matches($sys.Substring($sys.IndexOf('# DOCUMENT'), $sys.IndexOf('# WHICH SEGMENT') - $sys.IndexOf('# DOCUMENT')), '\n\d+\. ').Count
+Check ($docRows -eq 500 -and $sys -match '500 of 1200 rows, the middle left out' -and $sys -match '\n1200\. Zin 1200\n' -and $sys -notmatch '\n600\. Zin 600\n') "a 1,200-row document: 500 rows sent, beginning and end ($docRows)"
+$bridge.Rows = 10
+Tick '_ctxDocument' $false; Tick '_ctxTerms' $true; Tick '_ctxSuperMemory' $true
+
+# The preview tool not connected: no segment, the rest still works.
+$bridge.NoPreviewTool = $true
+SendText 'No preview tool'
+Check ((ContextLine) -match 'preview tool is not connected' -and (SystemPrompt) -match 'Not known' -and (SystemPrompt) -match 'SUPERMEMORY') "no preview tool: said so, no segment, SuperMemory still sent: $(ContextLine)"
+$bridge.NoPreviewTool = $false
+
+# memoQ too slow: the question is still answered, a few seconds later.
+$bridge.DelayMs = 8000
+$sw = [Diagnostics.Stopwatch]::StartNew()
+SendText 'Slow memoQ'
+$slow = $sw.Elapsed.TotalSeconds
+Check ((ContextLine) -match 'did not answer in time' -and (Lines $cdir)[-1] -match 'Reply') "a memoQ that does not answer: the question is still answered ($([int]$slow) s): $(ContextLine)"
+Check ($slow -lt 20) "and the chat waited at most a few seconds per request"
+
+# Stop while memoQ is being read: nothing is saved, the text stays in the box.
+$before = (Lines $cdir).Count
+(F '_input').Text = 'Stop me while reading memoQ'
+Call 'SendTyped'
+Pump { $false } 1
+Call 'Stop'
+Pump { -not (Busy) } 15
+Check ((Lines $cdir).Count -eq $before -and (F '_input').Text -eq 'Stop me while reading memoQ' -and (Status) -match 'still in the box') "Stop while memoQ is read: nothing saved, your text kept: $(Status)"
+(F '_input').Text = ''
+$bridge.DelayMs = 0
+
+# memoQ closed (the handshake names a process that is gone): not connected, still answered.
+Set-Content -LiteralPath $handshake -Encoding UTF8 -Value ("{""port"":$bport,""token"":""test-token"",""pid"":999999,""processName"":""memoQ""}")
+SendText 'memoQ closed'
+Check ((ContextLine) -match '^Not connected to memoQ' -and (SystemPrompt) -match 'memoQ is not connected' -and (Lines $cdir)[-1] -match 'Reply') "memoQ closed: said so, and the question is still answered"
+Remove-Item -LiteralPath $handshake
+$bridge.Stop()
+Tick '_ctxSegment' $true
 
 Handles '# ---- the chat inside the edi'
 # ---- the chat inside the editor window: wide, narrow, popped out --------------

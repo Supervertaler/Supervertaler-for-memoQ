@@ -1,6 +1,6 @@
 # Supervertaler Chat for memoQ – design
 
-Status: **agreed** (26 Nov 2026); layout revised the same day (see "Where the chat lives"). Steps 1–3 built.
+Status: **agreed** (26 Nov 2026); layout revised the same day (see "Where the chat lives"). Steps 1–4 built (step 4 without the shortcut inside memoQ; the context prompt stays in the memoQ project for now, see the hand-over note).
 Branch: `claude/memoq-chat-window`. Worktree: `D:\SynologyDrive\Dev\Sv\_worktrees\memoq-chat-window\`.
 
 ## What we want

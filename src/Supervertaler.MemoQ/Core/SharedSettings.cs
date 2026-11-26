@@ -59,6 +59,7 @@ namespace Supervertaler.MemoQ.Core
         private const string LiveLinkStartedKey = "livelinkstarted";
         private const string ShowAllModelsKey = "showallmodels";
         private const string ChatTextSizeKey = "chat.textsize";
+        private const string ChatContextKey = "chat.context";
         private const string StructureContextKey = "structurecontext";
         private const string QuickTermHotkeyKey = "quicktermhotkey";
         private const string UsageStatsKey = "usagestats";
@@ -307,6 +308,13 @@ namespace Supervertaler.MemoQ.Core
         /// Ctrl+plus / Ctrl+minus / Ctrl+0, the A− and A+ buttons). Editor only.
         /// </summary>
         public static int ChatTextSize { get => IntOr(ChatTextSizeKey, 100); set => Write(ChatTextSizeKey, value.ToString(CultureInfo.InvariantCulture)); }
+
+        /// <summary>
+        /// What Supervertaler Chat sends about the open memoQ project: a comma list of
+        /// segment, terms, supermemory, document ("none" for nothing). Empty means the
+        /// default (all but the whole document). Editor only.
+        /// </summary>
+        public static string ChatContext { get => StringOr(ChatContextKey, ""); set => Write(ChatContextKey, value ?? ""); }
 
         /// <summary>
         /// Whether the document’s list markers - the a), b), c) on the steps of a

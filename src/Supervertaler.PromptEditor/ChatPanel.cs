@@ -68,6 +68,15 @@ namespace Supervertaler.PromptEditor
         private readonly Button _bigger = new Button();
         private readonly LinkLabel _sizeLabel = new LinkLabel();
 
+        // memoQ context: what to send (remembered), and the line saying what was read.
+        private ChatContextOptions _context = new ChatContextOptions();
+        private readonly CheckBox _ctxSegment = new CheckBox();
+        private readonly CheckBox _ctxTerms = new CheckBox();
+        private readonly CheckBox _ctxSuperMemory = new CheckBox();
+        private readonly CheckBox _ctxDocument = new CheckBox();
+        private readonly Label _contextLine = new Label();
+        private bool _fillingContext;
+
         /// <summary>Text size in percent (remembered in shared.txt); what the A−/A+ buttons and Ctrl+wheel change.</summary>
         private int _textSize = 100;
         private Font _inputFont;
@@ -187,10 +196,11 @@ namespace Supervertaler.PromptEditor
             _split.Panel1.Controls.Add(_list);
 
             // Right: buttons, model, conversation, input, status.
-            var right = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, BackColor = SystemColors.Window };
+            var right = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, BackColor = SystemColors.Window };
             right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             _split.Panel2.Controls.Add(right);
@@ -290,7 +300,8 @@ namespace Supervertaler.PromptEditor
             inputRow.SetColumnSpan(_attachStrip, 2);
             inputRow.Controls.Add(_input, 0, 1);
             inputRow.Controls.Add(buttons, 1, 1);
-            right.Controls.Add(inputRow, 0, 3);
+            right.Controls.Add(BuildContextRow(), 0, 3);
+            right.Controls.Add(inputRow, 0, 4);
 
             _status.Dock = DockStyle.Fill;
             _status.AutoSize = true;
@@ -298,7 +309,7 @@ namespace Supervertaler.PromptEditor
             _status.ForeColor = SystemColors.GrayText;
             _status.BackColor = Ui.Chrome;
             _status.Text = Hint;
-            right.Controls.Add(_status, 0, 4);
+            right.Controls.Add(_status, 0, 5);
 
             foreach (var target in new Control[] { _flow, _input, _attachStrip })
             {
@@ -306,6 +317,58 @@ namespace Supervertaler.PromptEditor
                 target.DragEnter += OnDragEnter;
                 target.DragDrop += OnDragDrop;
             }
+        }
+
+        /// <summary>
+        /// "memoQ: ☑ Segment ☑ Terms ☑ SuperMemory ☐ Whole document", and under it what
+        /// the last question was sent with (or why memoQ could not be read).
+        /// </summary>
+        private Control BuildContextRow()
+        {
+            var box = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Padding = new Padding(6, 4, 6, 0), BackColor = Ui.Chrome };
+            box.Controls.Add(new Label { Text = "memoQ:", AutoSize = true, Margin = new Padding(0, 4, 2, 0) });
+            void Tick(CheckBox c, string text, string tip)
+            {
+                c.Text = text;
+                c.AutoSize = true;
+                c.Margin = new Padding(6, 2, 0, 0);
+                c.CheckedChanged += (s, e) => { if (!_fillingContext) SaveContextChoice(); };
+                _tips.SetToolTip(c, tip);
+                box.Controls.Add(c);
+            }
+            Tick(_ctxSegment, "Segment", "Send the segment you are on in memoQ, with the rows around it.");
+            Tick(_ctxTerms, "Terms", "Send the terms your Supervertaler termbases find in that segment.");
+            Tick(_ctxSuperMemory, "SuperMemory", "Send the memory bank's notes for this project (client, style, terminology).");
+            Tick(_ctxDocument, "Whole document", "Send the whole document's source text (up to 500 rows). Costs more per question.");
+            _contextLine.AutoSize = true;
+            _contextLine.ForeColor = SystemColors.GrayText;
+            _contextLine.Margin = new Padding(12, 4, 0, 0);
+            box.Controls.Add(_contextLine);
+            box.SetFlowBreak(_ctxDocument, false);
+
+            _fillingContext = true;
+            try
+            {
+                _context = ChatContextOptions.Parse(SharedSettings.ChatContext);
+                _ctxSegment.Checked = _context.Segment;
+                _ctxTerms.Checked = _context.Terms;
+                _ctxSuperMemory.Checked = _context.SuperMemory;
+                _ctxDocument.Checked = _context.Document;
+            }
+            finally { _fillingContext = false; }
+            return box;
+        }
+
+        private void SaveContextChoice()
+        {
+            _context = new ChatContextOptions
+            {
+                Segment = _ctxSegment.Checked,
+                Terms = _ctxTerms.Checked,
+                SuperMemory = _ctxSuperMemory.Checked,
+                Document = _ctxDocument.Checked
+            };
+            try { SharedSettings.ChatContext = _context.ToSetting(); } catch { } // not remembered is no reason to stop
         }
 
         private void ToggleList()
@@ -685,12 +748,65 @@ namespace Supervertaler.PromptEditor
                 Documents = _pendingDocs.Count > 0 ? _pendingDocs.ToList() : null,
                 Timestamp = DateTime.Now
             };
+            var title = text.Length > 0 ? ChatStore.TitleFrom(text)
+                : _pendingDocs.Count > 0 ? ChatStore.TitleFrom(_pendingDocs[0].FileName) : "Image";
+            StartTurn(question, title);
+        }
+
+        /// <summary>
+        /// One turn: read memoQ (off the window's thread, a few seconds at most), then
+        /// save the question tagged with the segment it was asked on, then send. The
+        /// question stays in the box until it is saved, so nothing typed is lost if
+        /// saving fails or the turn is stopped while memoQ is read. A Retry passes no
+        /// question: the saved one is answered again, with memoQ read afresh.
+        /// </summary>
+        private void StartTurn(ChatMessage question, string title)
+        {
+            var options = _context;
+            _userStopped = false;
+            var cts = new CancellationTokenSource();
+            _cts = cts;
+            SetBusy(true);
+            _input.ReadOnly = question != null;
+            Status(options.Any ? "Reading memoQ…  (Esc stops)" : "Sending…");
+
+            Task.Run(() => MemoQChatContext.Fetch(options, cts.Token)).ContinueWith(t => OnUi(() =>
+            {
+                _input.ReadOnly = false;
+                if (cts.IsCancellationRequested)
+                {
+                    EndTurn(cts);
+                    Status("Stopped." + (question != null ? " Your message is still in the box." : ""));
+                    return;
+                }
+                var ctx = t.Status == TaskStatus.RanToCompletion ? t.Result
+                    : new MemoQChatContext { Problem = "memoQ could not be read: " + (t.Exception?.InnerException?.Message ?? "unknown error") };
+                _contextLine.Text = ctx.StatusLine(options);
+
+                if (question != null)
+                {
+                    question.AskedWhile = ctx.Position;
+                    if (!SaveQuestion(question, title)) { EndTurn(cts); return; }
+                }
+                Answer(ctx, options, cts);
+            }), TaskScheduler.Default);
+        }
+
+        private void EndTurn(CancellationTokenSource cts)
+        {
+            if (ReferenceEquals(_cts, cts)) _cts = null;
+            cts.Dispose();
+            SetBusy(false);
+            FocusInput();
+        }
+
+        /// <summary>Saves the question and shows it; false (with the reason shown) when it could not be saved.</summary>
+        private bool SaveQuestion(ChatMessage question, string title)
+        {
             try
             {
                 if (_currentDir == null)
                 {
-                    var title = text.Length > 0 ? ChatStore.TitleFrom(text)
-                        : _pendingDocs.Count > 0 ? ChatStore.TitleFrom(_pendingDocs[0].FileName) : "Image";
                     _currentDir = ChatStore.Create(ChatsDir,
                         new ChatInfo { Title = title, Provider = CurrentProvider, Model = CurrentModel },
                         DateTime.Now);
@@ -702,7 +818,7 @@ namespace Supervertaler.PromptEditor
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {
                 Status("Your message could not be saved, so it was not sent: " + ex.Message, problem: true);
-                return;
+                return false;
             }
 
             // Saved as files now: the bytes need not stay in memory for the rest of
@@ -723,7 +839,7 @@ namespace Supervertaler.PromptEditor
             _messages.Add(question);
             AddBlock(new MessageBlock(question, this));
             ScrollToEnd();
-            Answer();
+            return true;
         }
 
         private string AttachmentOnlyText()
@@ -754,7 +870,7 @@ namespace Supervertaler.PromptEditor
             if (Busy || _messages.Count == 0 || _messages[_messages.Count - 1].Role != ChatRole.User) return;
             if (!CanSend(out var problem)) { Status(problem, problem: true); return; }
             RemoveTransientBlocks();
-            Answer();
+            StartTurn(null, null);
         }
 
         /// <summary>Claude, OpenAI and Gemini read PDFs as files; Ollama and other servers generally cannot.</summary>
@@ -801,7 +917,7 @@ namespace Supervertaler.PromptEditor
         /// in testing). The reply is saved even when the window has been closed
         /// meanwhile.
         /// </summary>
-        private void Answer()
+        private void Answer(MemoQChatContext context, ChatContextOptions options, CancellationTokenSource cts)
         {
             var dir = _currentDir;
             var provider = CurrentProvider;
@@ -810,11 +926,8 @@ namespace Supervertaler.PromptEditor
             var endpoint = (SharedSettings.EndpointOr("") ?? "").Trim();
             var window = Window(_messages);
 
-            _userStopped = false;
-            var cts = new CancellationTokenSource();
-            _cts = cts;
             var token = cts.Token;
-            SetBusy(true);
+            var systemPrompt = ChatContextPrompt.Build(SystemPrompt, context, options, out var stableLength);
             var thinking = new NoteBlock("Thinking…", null, null, this);
             AddBlock(thinking);
             ScrollToEnd();
@@ -833,8 +946,8 @@ namespace Supervertaler.PromptEditor
                     string reply;
                     using (var client = LlmProviders.CreateClient(provider, model, key, endpoint))
                     {
-                        reply = await client.SendChatAsync(toSend, SystemPrompt, null, token,
-                            PromptLogFeature.Chat, enablePromptCaching: true).ConfigureAwait(false);
+                        reply = await client.SendChatAsync(toSend, systemPrompt, null, token,
+                            PromptLogFeature.Chat, enablePromptCaching: true, stableSystemPromptLength: stableLength).ConfigureAwait(false);
                     }
                     if (string.IsNullOrWhiteSpace(reply)) throw new InvalidOperationException("The model sent an empty reply.");
 
@@ -982,7 +1095,13 @@ namespace Supervertaler.PromptEditor
             var result = new List<ChatMessage>(window.Count);
             foreach (var m in window)
             {
-                if (m.Role != ChatRole.User || (!m.HasImages && !m.HasDocuments)) { result.Add(m); continue; }
+                if (m.Role != ChatRole.User) { result.Add(m); continue; }
+                var tag = string.IsNullOrEmpty(m.AskedWhile) ? "" : "[Asked while " + m.AskedWhile + " was active]\n";
+                if (!m.HasImages && !m.HasDocuments)
+                {
+                    result.Add(tag.Length == 0 ? m : new ChatMessage { Role = m.Role, Content = tag + m.Content, AskedWhile = m.AskedWhile, Timestamp = m.Timestamp });
+                    continue;
+                }
 
                 var notes = new List<string>();
                 List<ImageAttachment> images = null;
@@ -999,7 +1118,7 @@ namespace Supervertaler.PromptEditor
                     if (missing > 0) notes.Add(missing + (missing == 1 ? " attached picture is" : " attached pictures are") + " no longer available");
                 }
 
-                var text = new StringBuilder();
+                var text = new StringBuilder(tag);
                 List<DocumentAttachment> docs = null;
                 if (m.HasDocuments)
                 {
