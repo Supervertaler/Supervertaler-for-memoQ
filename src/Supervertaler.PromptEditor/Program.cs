@@ -28,33 +28,6 @@ namespace Supervertaler.PromptEditor
             catch { }
         }
 
-        private static void RunChat()
-        {
-            bool createdNew;
-            using (var only = new System.Threading.Mutex(true, "Supervertaler.memoQ.Chat.Single", out createdNew))
-            {
-                if (!createdNew)
-                {
-                    // Open already: bring that window to the front instead.
-                    ChatWindowFinder.BringToFront(ChatForm.WindowTitle);
-                    return;
-                }
-
-                Supervertaler.MemoQ.Core.Licence.Start(EditorLog);
-                Supervertaler.Core.ApiKeyStore.Log = EditorLog;
-                try
-                {
-                    Application.Run(new ChatForm());
-                }
-                catch (Exception ex)
-                {
-                    EditorLog("chat: could not start: " + ex);
-                    MessageBox.Show("Supervertaler Chat could not start." + Environment.NewLine + Environment.NewLine + ex,
-                        "Supervertaler", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                }
-            }
-        }
-
         [STAThread]
         private static void Main(string[] args)
         {
@@ -66,14 +39,10 @@ namespace Supervertaler.PromptEditor
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
-            // Supervertaler Chat: the same program, its own window and its own
-            // single-instance check, so the chat and the prompt editor can be open
-            // side by side (docs/design/memoq-chat-window.md).
-            if (args != null && args.Length > 0 && string.Equals(args[0], "--chat", StringComparison.OrdinalIgnoreCase))
-            {
-                RunChat();
-                return;
-            }
+            // --chat (the Start menu's "Supervertaler Chat", later a shortcut in
+            // memoQ): the editor, on its chat (docs/design/memoq-chat-window.md).
+            var openChat = args != null && args.Length > 0 && string.Equals(args[0], "--chat", StringComparison.OrdinalIgnoreCase);
+            var openAt = !openChat && args != null && args.Length > 0 ? args[0] : null;
 
             // A single instance keeps two windows from writing the same file.
             // The library is a folder of files with no locking of its own, so
@@ -83,6 +52,9 @@ namespace Supervertaler.PromptEditor
             {
                 if (!createdNew)
                 {
+                    // Asked for the chat: bring the open editor forward on it.
+                    if (openChat && EditorWindow.ShowChat()) return;
+
                     MessageBox.Show(
                         "The Supervertaler prompt editor is already open.",
                         "Supervertaler", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -121,7 +93,7 @@ namespace Supervertaler.PromptEditor
 
                 try
                 {
-                    Application.Run(new MainForm(args != null && args.Length > 0 ? args[0] : null));
+                    Application.Run(new MainForm(openAt) { OpenChatOnStart = openChat });
                 }
                 catch (Exception ex)
                 {

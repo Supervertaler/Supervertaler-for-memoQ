@@ -22,7 +22,7 @@ namespace Supervertaler.PromptEditor
     /// frontmatter block looks like, which is the entire design: a second
     /// implementation of the format is how keys got silently deleted before.
     /// </summary>
-    internal sealed class MainForm : Form
+    internal sealed partial class MainForm : Form
     {
         private readonly PromptLibrary _library = new PromptLibrary();
 
@@ -242,9 +242,9 @@ namespace Supervertaler.PromptEditor
             // and the website call it, so a user who has read about AutoPrompt
             // finds a button called AutoPrompt. The tooltip carries the
             // explanation the name drops.
-            memoqMenu.DropDownItems.Add(new ToolStripMenuItem("&Chat with the AI…", null, (s, e) => OpenChat())
+            memoqMenu.DropDownItems.Add(new ToolStripMenuItem("&Chat with the AI", null, (s, e) => ShowChat())
             {
-                ToolTipText = "Opens Supervertaler Chat in a window of its own"
+                ToolTipText = "Shows Supervertaler Chat in this window"
             });
             memoqMenu.DropDownItems.Add(new ToolStripMenuItem("&Sync with memoQ now", null, (s, e) => SyncProject()));
             memoqMenu.DropDownItems.Add(new ToolStripMenuItem("&FigureLens…", null, (s, e) => ShowImages()));
@@ -713,7 +713,7 @@ namespace Supervertaler.PromptEditor
             };
             _split.Panel1.Controls.Add(_tree);
             _split.Panel1.Controls.Add(_job);
-            _split.Panel2.Controls.Add(right);
+            _split.Panel2.Controls.Add(BuildChatArea(right));
 
             var strip = new StatusStrip();
             _status = new ToolStripStatusLabel { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
@@ -753,11 +753,14 @@ namespace Supervertaler.PromptEditor
             {
                 if (!ConfirmDiscard()) { e.Cancel = true; return; }
                 SaveWindowGeometry();
+                PutChatBack(closeWindow: true);
             };
 
             Shown += (s, e) =>
             {
                 ApplyWindowGeometry();
+                ApplyChatLayout();
+                if (OpenChatOnStart) ShowChat();
 
                 // Again here, and this is the call that does the work: the tree is
                 // built in the constructor, before the window has a handle, and
@@ -951,7 +954,9 @@ namespace Supervertaler.PromptEditor
 
         /// <summary>
         /// %LocalAppData%\Supervertaler.PromptEditor\window.txt — five integers:
-        /// left, top, width, height, splitter, plus 1/0 for maximised.
+        /// left, top, width, height, splitter, plus 1/0 for maximised, plus the
+        /// chat's width beside the prompt (logical pixels; added for the chat,
+        /// missing from older files).
         /// A plain line of numbers rather than JSON: there is nothing here worth
         /// a parser, and a corrupt file must only ever cost the default layout.
         /// </summary>
@@ -991,6 +996,9 @@ namespace Supervertaler.PromptEditor
 
                         if (v[5] == 1) WindowState = FormWindowState.Maximized;
 
+                        if (parts.Length >= 7 && int.TryParse(parts[6].Trim(), out var chatWidth))
+                            ChatWidthLogical = chatWidth;
+
                         _split.SplitterDistance = Math.Max(
                             _split.Panel1MinSize,
                             Math.Min(v[4], _split.Width - _split.Panel2MinSize - _split.SplitterWidth));
@@ -1024,7 +1032,7 @@ namespace Supervertaler.PromptEditor
                 File.WriteAllText(GeometryFile, string.Join(",", new[]
                 {
                     bounds.Left, bounds.Top, bounds.Width, bounds.Height,
-                    _split.SplitterDistance, maximized
+                    _split.SplitterDistance, maximized, ChatWidthLogical
                 }));
             }
             catch
@@ -1498,6 +1506,7 @@ namespace Supervertaler.PromptEditor
             if (_promptFields != null) _promptFields.Visible = !on;
             _editor.Visible = !on;
             _warnings.Visible = !on;
+            _promptPaneEmpty = on;
         }
 
         private void Clear()
@@ -2947,23 +2956,6 @@ namespace Supervertaler.PromptEditor
             catch (Exception ex)
             {
                 _status.Text = "Sync with memoQ failed: " + ex.Message;
-            }
-        }
-
-        /// <summary>
-        /// Starts Supervertaler Chat as its own process (this program with
-        /// <c>--chat</c>), so it keeps running when the editor is closed. A chat that
-        /// is already open comes to the front instead (Program.RunChat).
-        /// </summary>
-        private void OpenChat()
-        {
-            try
-            {
-                System.Diagnostics.Process.Start(Application.ExecutablePath, "--chat");
-            }
-            catch (Exception ex)
-            {
-                _status.Text = "Supervertaler Chat could not be started: " + ex.Message;
             }
         }
 

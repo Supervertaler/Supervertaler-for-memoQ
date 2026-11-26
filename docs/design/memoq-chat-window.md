@@ -1,6 +1,6 @@
 # Supervertaler Chat for memoQ – design
 
-Status: **draft for Michael to agree** (26 Nov 2026). Nothing built yet.
+Status: **agreed** (26 Nov 2026); layout revised the same day (see "Where the chat lives"). Step 1 built.
 Branch: `claude/memoq-chat-window`. Worktree: `D:\SynologyDrive\Dev\Sv\_worktrees\memoq-chat-window\`.
 
 ## What we want
@@ -9,23 +9,27 @@ A chat window for memoQ users that does what ChatGPT Desktop and Claude Desktop 
 through term choices, attach files, paste a screenshot, keep past conversations, and know which memoQ
 project and segment you are on. It runs on the user's own API key and model, like the rest of Supervertaler.
 
-## The one thing memoQ decides for us: where the window lives
+## Where the chat lives: inside the Supervertaler for memoQ window
 
-memoQ gives an add-in **no pane, no ribbon button and no menu**. The only window memoQ itself opens for us is
-the modal Settings dialog. So the chat cannot be docked inside memoQ the way the Supervertaler Assistant is
-docked inside Trados.
+memoQ gives an add-in no pane, ribbon button or menu, so the chat cannot be docked in memoQ itself. It lives
+in our own program instead, the **Supervertaler for memoQ** window (the companion editor opened from memoQ's
+Settings > **Edit…**, or from the Start menu).
 
-**Proposal:** the chat is its own window, outside memoQ, like ChatGPT Desktop.
+*First built (26 Nov) as a separate "Supervertaler Chat" window. Michael expected it inside the editor window, and
+asked for it to work on both a big office screen and a laptop. Revised and agreed the same day:*
 
-- It is a separate window of the existing companion program (`Supervertaler.PromptEditor.exe`, the one
-  that opens from the Settings dialog's **Edit…** button), started with `--chat`. It gets its **own Start
-  menu entry ("Supervertaler Chat") and its own taskbar button**, so it can be pinned and Alt+Tabbed to.
-- Running it as its own process means a crash or a slow reply can never freeze memoQ.
-- Ways to open it: the Start menu, the companion program's menu, and a **keyboard shortcut inside memoQ**
-  (the plugin already watches Alt+Up; we would add one more, e.g. **Ctrl+Alt+C**) that opens the chat
-  (or brings it to the front) already pointing at the segment you are on.
-- An optional **Keep on top** switch, so it can sit beside the memoQ grid.
-- One chat window at a time: opening it again brings the existing one to the front.
+- **Wide window** (the area right of the prompt tree at least 1,000 logical pixels): the chat is a column on the
+  right, beside the prompt; both in view. The divider can be dragged; its width is remembered (window.txt).
+- **Narrow window** (below 920 logical pixels): the prompt and the chat share the space as two tabs, **Prompt**
+  and **Chat**. Choosing a prompt in the tree shows Prompt; choosing a folder, or nothing, shows Chat.
+- The switch is automatic, by width in logical pixels (a laptop at 150% scaling counts as narrow), with a gap
+  between the thresholds so a window on the boundary does not flicker. Nothing is lost when it switches.
+- **⧉ Pop out**, at any width: the same chat moves into a small window of its own, with **Keep on top**, to sit
+  beside the memoQ grid. Closing it, or **⇲ Put back**, returns it. It is not owned by the editor, so it stays in
+  view when the editor is minimised; closing the editor closes it too.
+- **Opening it:** the Start menu entry **Supervertaler Chat** (`--chat`) opens the editor on the chat; when the
+  editor is already open, it is brought forward on the chat. In the editor: **memoQ → Chat with the AI**. Later,
+  a keyboard shortcut inside memoQ will do the same as the Start menu entry.
 
 ## What the Trados chat already has (and where the code is)
 
@@ -168,8 +172,8 @@ chats\
    "Trados Studio") passed in.
 6. `ChatStore`: the conversation folders above.
 
-**memoQ only:** the window itself (in the companion program), the bridge client calls for context, the
-memoQ tool definitions and their executor, the Ctrl+Alt+C shortcut in the plugin, Start menu entry in the
+**memoQ only:** the chat panel and its place in the editor window, the bridge client calls for context, the
+memoQ tool definitions and their executor, the keyboard shortcut in the plugin, the Start menu entry in the
 installer, Help pages.
 
 The window is **not** shared with Trados now: Trados's chat is tied into a 19,000-line panel, and changing a

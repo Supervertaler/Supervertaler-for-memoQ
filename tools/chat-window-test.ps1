@@ -1,4 +1,4 @@
-# Supervertaler Chat (the --chat window): drives the real window, off-screen,
+# Supervertaler Chat (the chat panel in the editor window): drives the real panel, off-screen,
 # against a fake AI server on this computer, so no API key is used and nothing
 # is spent. Run it only through run-harness.ps1:
 #
@@ -127,18 +127,24 @@ public sealed class FakeAi
 $fake = New-Object FakeAi("http://localhost:$port/", "$work\requests")
 Check $true "fake AI server listening on port $port"
 
-# ---- the window -------------------------------------------------------------
-$t = $editor.GetType('Supervertaler.PromptEditor.ChatForm')
-$form = [Activator]::CreateInstance($t, $true)
+# ---- the chat panel, in a plain window of its own ------------------------------
+$pt = $editor.GetType('Supervertaler.PromptEditor.ChatPanel')
+$t = $pt
+$chatPanel = [Activator]::CreateInstance($pt, $true)
+$chatPanel.Dock = 'Fill'
+$form = New-Object Windows.Forms.Form
 $form.StartPosition = 'Manual'
 $form.Location = New-Object Drawing.Point(-32000, -32000)
+$form.Size = New-Object Drawing.Size(700, 800)
 $form.Opacity = 0
 $form.ShowInTaskbar = $false
+$form.Controls.Add($chatPanel)
 $form.Show()
 
-function F($name) { $t.GetField($name, $Inst).GetValue($form) }
-function Call($name) { $t.GetMethod($name, $Inst).Invoke($form, @()) | Out-Null }
-function Busy { $t.GetProperty('Busy', $Inst).GetValue($form) }
+function F2($obj, $name) { $pt.GetField($name, $Inst).GetValue($obj) }
+function F($name) { F2 $chatPanel $name }
+function Call($name) { $pt.GetMethod($name, $Inst).Invoke($chatPanel, @()) | Out-Null }
+function Busy { $pt.GetProperty('Busy', $Inst).GetValue($chatPanel) }
 function Pump($cond, $seconds) {
     $w = [Diagnostics.Stopwatch]::StartNew()
     while (-not (& $cond) -and $w.Elapsed.TotalSeconds -lt $seconds) {
@@ -252,13 +258,106 @@ for ($i = 0; $i -lt 10000; $i++) {
 }
 $store.GetMethod('Rewrite').Invoke($null, [object[]]@($big, $many))
 $sw = [Diagnostics.Stopwatch]::StartNew()
-$t.GetMethod('OpenConversation', $Inst).Invoke($form, [object[]]@($big))
+$pt.GetMethod('OpenConversation', $Inst).Invoke($chatPanel, [object[]]@($big))
 [Windows.Forms.Application]::DoEvents()
 $ms = $sw.ElapsedMilliseconds
 Check ((Blocks 'MessageBlock').Count -eq 50) "10,000-message chat: 50 drawn ($((Blocks 'MessageBlock').Count))"
 Check ($ms -lt 5000) "10,000-message chat opened in $ms ms"
 Call 'ShowEarlier'
 Check ((Blocks 'MessageBlock').Count -eq 100) "Show more adds 50 ($((Blocks 'MessageBlock').Count))"
+
+# ---- the chat inside the editor window: wide, narrow, popped out --------------
+# The real editor window, off-screen. Closing it writes the user's real
+# window.txt (its size and dividers), so that file is put back afterwards.
+$geometry = Join-Path $env:LOCALAPPDATA 'Supervertaler.PromptEditor\window.txt'
+$geometryBefore = if (Test-Path $geometry) { [IO.File]::ReadAllBytes($geometry) } else { $null }
+try {
+    $mt = $editor.GetType('Supervertaler.PromptEditor.MainForm')
+    $main = [Activator]::CreateInstance($mt, [object[]]@($null))
+    $main.StartPosition = 'Manual'
+    $main.Location = New-Object Drawing.Point(-32000, -32000)
+    $main.Opacity = 0
+    $main.ShowInTaskbar = $false
+    $main.Size = New-Object Drawing.Size(1900, 1000)
+    $main.Show()
+    Pump { $false } 1
+
+    function M($name) { $mt.GetField($name, $Inst).GetValue($main) }
+    function MCall($name, $argv) { $mt.GetMethod($name, $Inst).Invoke($main, [object[]]$argv) | Out-Null }
+    $pc = M '_promptChat'
+    $tabs = M '_viewTabs'
+    $panel = M '_chat'
+    $dpi = $main.DeviceDpi
+    function AreaLogical { [int][Math]::Round($pc.Parent.ClientSize.Width * 96.0 / [Math]::Max(96, $dpi)) }
+    function Wide { $mt.GetProperty('ChatIsWide', $Inst).GetValue($main) }
+    # Makes the area right of the tree a given logical width, by resizing the window.
+    function AreaTo($logical) {
+        $extra = $main.Width - $pc.Parent.ClientSize.Width
+        $main.Width = $extra + [int][Math]::Round($logical * [Math]::Max(96, $dpi) / 96.0)
+        Pump { $false } 0.3
+    }
+
+    # Settle the starting size; the saved window.txt may have resized or maximised it.
+    $main.WindowState = 'Normal'
+    $main.Location = New-Object Drawing.Point(-32000, -32000)
+    AreaTo 1400
+    Check ((Wide) -and -not $pc.Panel1Collapsed -and -not $pc.Panel2Collapsed -and -not $tabs.Visible) "wide ($(AreaLogical) px): prompt and chat side by side, no tabs"
+    $chatLogical = [int][Math]::Round($pc.Panel2.Width * 96.0 / [Math]::Max(96, $dpi))
+    Check ($chatLogical -ge 420 -and $chatLogical -le 460) "wide: the chat column has its default width ($chatLogical px)"
+
+    (F2 $panel '_input').Text = 'half-typed question'
+    AreaTo 700
+    Check (-not (Wide) -and $tabs.Visible) "narrow ($(AreaLogical) px): tabs shown"
+    Check ($pc.Panel1Collapsed -and -not $pc.Panel2Collapsed) "narrow, no prompt open: the Chat tab is showing"
+    Check ((F2 $panel '_input').Text -eq 'half-typed question') "what was being typed survives the switch"
+
+    AreaTo 960
+    Check (-not (Wide)) "960 px after narrow: stays narrow (no flicker on the boundary)"
+    AreaTo 1050
+    Check (Wide) "1,050 px: wide again"
+    AreaTo 960
+    Check (Wide) "960 px after wide: stays wide"
+
+    AreaTo 700
+    ($mt.GetField('_tabPrompt', $Inst).GetValue($main)).PerformClick()
+    Pump { $false } 0.2
+    Check ($pc.Panel2Collapsed -and -not $pc.Panel1Collapsed) "narrow: the Prompt tab shows the prompt"
+    MCall 'ShowChat' @()
+    Check ($pc.Panel1Collapsed -and -not $pc.Panel2Collapsed) "Show chat (menu, --chat) brings the Chat tab back"
+
+    # Pop out, use it, put it back by closing the small window.
+    MCall 'PopOutChat' @()
+    Pump { $false } 0.3
+    $pop = M '_popout'
+    $pop.Opacity = 0
+    Check ($pop -ne $null -and $panel.Parent -eq $pop) "Pop out: the same chat is in its own window"
+    Check ($pc.Panel2Collapsed -and -not $tabs.Visible) "popped out: the editor shows the prompt, no tabs"
+    Check ($pt.GetProperty('PoppedOut', $Inst).GetValue($panel)) "popped out: the button says Put back, Keep on top is offered"
+    $before = @(Get-ChildItem -LiteralPath $chats -Directory).Count
+    (F2 $panel '_input').Text = 'Asked in the popped-out window'
+    $pt.GetMethod('SendTyped', $Inst).Invoke($panel, @()) | Out-Null
+    Pump { -not $pt.GetProperty('Busy', $Inst).GetValue($panel) } 30
+    $popBlocks = @((F2 $panel '_flow').Controls | Where-Object { $_.GetType().Name -eq 'MessageBlock' })
+    Check ($popBlocks.Count -ge 2) "a question asked in the popped-out window is answered there ($($popBlocks.Count) messages)"
+    $pop.Close()
+    Pump { $false } 0.3
+    Check ((M '_popout') -eq $null -and $panel.Parent -eq $pc.Panel2 -and -not $pt.GetProperty('PoppedOut', $Inst).GetValue($panel)) "closing the small window puts the chat back"
+    AreaTo 1400
+    Check ((Wide) -and -not $pc.Panel2Collapsed) "back in the wide layout beside the prompt"
+
+    # The editor closing while the chat is popped out closes the small window too.
+    MCall 'PopOutChat' @()
+    Pump { $false } 0.3
+    $pop = M '_popout'
+    $pop.Opacity = 0
+    $main.Close()
+    Pump { $false } 0.3
+    Check ($pop.IsDisposed -and $main.IsDisposed) "closing the editor closes the popped-out chat too"
+}
+finally {
+    if ($null -ne $geometryBefore) { [IO.File]::WriteAllBytes($geometry, $geometryBefore) }
+    elseif (Test-Path $geometry) { Remove-Item $geometry -Force }
+}
 
 # ---- tidy up ------------------------------------------------------------------
 $form.Close()

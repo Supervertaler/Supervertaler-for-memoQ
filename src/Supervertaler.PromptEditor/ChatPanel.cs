@@ -16,11 +16,12 @@ using Supervertaler.MemoQ.Settings;
 namespace Supervertaler.PromptEditor
 {
     /// <summary>
-    /// Supervertaler Chat for memoQ (step 1 of docs/design/memoq-chat-window.md):
-    /// a window of its own, outside memoQ, started with <c>--chat</c>. Saved
-    /// conversations on the left, the conversation on the right, a model choice
-    /// per conversation, Markdown replies with Copy, Stop and Retry, and the cost
-    /// of each reply.
+    /// Supervertaler Chat for memoQ (docs/design/memoq-chat-window.md): a panel
+    /// that lives in the editor window (MainForm lays it out beside the prompt or
+    /// as a tab, by the window's width) and can be popped out into a small window
+    /// of its own (<see cref="ChatPopout"/>). Saved conversations (shown with
+    /// ☰ Chats), a model choice per conversation, Markdown replies with Copy,
+    /// Stop and Retry, and the cost of each reply.
     ///
     /// <para>State kept here, and why each piece is needed: the open conversation's
     /// folder and its messages (what is on screen and what the next question is
@@ -33,11 +34,8 @@ namespace Supervertaler.PromptEditor
     /// are drawn (older ones on request), only the last <see cref="WindowSize"/>
     /// are sent, and the list reads <see cref="ListPage"/> conversations at a time.</para>
     /// </summary>
-    internal sealed class ChatForm : Form
+    internal sealed class ChatPanel : UserControl
     {
-        /// <summary>The window title; Program finds a running chat by it.</summary>
-        internal const string WindowTitle = "Supervertaler Chat";
-
         /// <summary>Messages sent with each question, as in the Trados chat (10–13 there).</summary>
         internal const int WindowSize = 12;
         private const int PageSize = 50;
@@ -49,6 +47,8 @@ namespace Supervertaler.PromptEditor
             "When asked for term or wording options, give several, say briefly how they differ and which you would pick. " +
             "Be concise. Format answers in Markdown (bold, lists, tables, code blocks) where it helps reading.";
 
+        private const string Hint = "Enter sends · Shift+Enter starts a new line · Esc stops a reply";
+
         private readonly ListBox _list = new ListBox();
         private readonly ComboBox _provider = new ComboBox();
         private readonly ComboBox _model = new ComboBox();
@@ -58,6 +58,9 @@ namespace Supervertaler.PromptEditor
         private readonly Button _send = new Button();
         private readonly Label _status = new Label();
         private readonly Button _newChat = new Button();
+        private readonly Button _chatsToggle = new Button();
+        private readonly Button _popOut = new Button();
+        private SplitContainer _split;
 
         private string _currentDir;
         private List<ChatMessage> _messages = new List<ChatMessage>();
@@ -66,20 +69,17 @@ namespace Supervertaler.PromptEditor
         private bool _userStopped;
         private decimal _sessionCost;
         private bool _fillingModels;
+        private bool _poppedOut;
 
         internal static string ChatsDir => Path.Combine(SupervertalerPaths.Root, "memoq", "chats");
 
-        public ChatForm()
+        /// <summary>The ⧉ button: the host pops the panel out, or puts it back.</summary>
+        internal event EventHandler PopOutClicked;
+
+        public ChatPanel()
         {
             Font = Ui.Default;
-            AutoScaleDimensions = new SizeF(96F, 96F);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            Text = WindowTitle;
-            StartPosition = FormStartPosition.CenterScreen;
-            Size = new Size(1000, 720);
-            MinimumSize = new Size(560, 400);
-            KeyPreview = true;
-            AppIcon.Apply(this);
+            BackColor = Ui.Chrome;
 
             BuildLayout();
             FillProviders();
@@ -88,24 +88,45 @@ namespace Supervertaler.PromptEditor
             ShowEmpty();
         }
 
+        /// <summary>
+        /// Set by the host: true while the panel is in its own window. The button
+        /// then reads "Put back", and "Keep on top" appears (it belongs to a small
+        /// window beside memoQ, not to the editor).
+        /// </summary>
+        internal bool PoppedOut
+        {
+            get { return _poppedOut; }
+            set
+            {
+                _poppedOut = value;
+                _popOut.Text = value ? "⇲ Put back" : "⧉ Pop out";
+                _onTop.Visible = value;
+                if (!value) _onTop.Checked = false;
+            }
+        }
+
+        /// <summary>Puts the cursor in the box, for when the host switches to the chat.</summary>
+        internal void FocusInput()
+        {
+            if (_input.CanFocus) _input.Focus();
+        }
+
         // ───────────────────────────── layout ─────────────────────────────
 
         private void BuildLayout()
         {
-            var split = new SplitContainer
+            _split = new SplitContainer
             {
                 Dock = DockStyle.Fill,
                 FixedPanel = FixedPanel.Panel1,
-                SplitterDistance = 230,
-                BackColor = Ui.Chrome
+                BackColor = Ui.Chrome,
+                // Hidden until ☰ Chats is clicked: in the narrow layout the list
+                // would leave too little room for the conversation itself.
+                Panel1Collapsed = true
             };
-            Controls.Add(split);
+            Controls.Add(_split);
 
-            // Left: new chat + saved conversations.
-            _newChat.Text = "+ New chat";
-            _newChat.Dock = DockStyle.Top;
-            _newChat.Height = 32;
-            _newChat.Click += (s, e) => NewChat();
+            // Left: saved conversations.
             _list.Dock = DockStyle.Fill;
             _list.IntegralHeight = false;
             _list.BorderStyle = BorderStyle.None;
@@ -123,35 +144,48 @@ namespace Supervertaler.PromptEditor
                 var i = _list.IndexFromPoint(e.Location);
                 if (i >= 0 && !Busy) _list.SelectedIndex = i;
             };
-            split.Panel1.Padding = new Padding(6);
-            split.Panel1.Controls.Add(_list);
-            split.Panel1.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 6 });
-            split.Panel1.Controls.Add(_newChat);
+            _split.Panel1.Padding = new Padding(6, 6, 0, 6);
+            _split.Panel1.Controls.Add(_list);
 
-            // Right: model bar, conversation, input.
-            var right = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, BackColor = SystemColors.Window };
+            // Right: buttons, model, conversation, input, status.
+            var right = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, BackColor = SystemColors.Window };
+            right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            split.Panel2.Controls.Add(right);
+            _split.Panel2.Controls.Add(right);
 
-            var bar = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Padding = new Padding(6, 6, 6, 2), BackColor = Ui.Chrome };
+            var top = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Padding = new Padding(6, 6, 6, 0), BackColor = Ui.Chrome };
+            _chatsToggle.Text = "☰ Chats";
+            _chatsToggle.AutoSize = true;
+            _chatsToggle.Click += (s, e) => ToggleList();
+            _newChat.Text = "+ New chat";
+            _newChat.AutoSize = true;
+            _newChat.Click += (s, e) => NewChat();
+            _popOut.Text = "⧉ Pop out";
+            _popOut.AutoSize = true;
+            _popOut.Click += (s, e) => PopOutClicked?.Invoke(this, EventArgs.Empty);
+            _onTop.Text = "Keep on top";
+            _onTop.AutoSize = true;
+            _onTop.Visible = false;
+            _onTop.Margin = new Padding(8, 7, 0, 0);
+            _onTop.CheckedChanged += (s, e) => { var f = FindForm(); if (f != null && _poppedOut) f.TopMost = _onTop.Checked; };
+            top.Controls.AddRange(new Control[] { _chatsToggle, _newChat, _popOut, _onTop });
+            right.Controls.Add(top, 0, 0);
+
+            var bar = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Padding = new Padding(6, 2, 6, 4), BackColor = Ui.Chrome };
             bar.Controls.Add(new Label { Text = "Model:", AutoSize = true, Margin = new Padding(0, 7, 4, 0) });
             _provider.DropDownStyle = ComboBoxStyle.DropDownList;
-            _provider.Width = 150;
+            _provider.Width = 130;
             _provider.SelectedIndexChanged += (s, e) => { if (!_fillingModels) OnProviderChanged(); };
             _model.DropDownStyle = ComboBoxStyle.DropDown;
-            _model.Width = 300;
+            _model.Width = 230;
             _model.DropDownWidth = 520;
             _model.SelectedIndexChanged += (s, e) => { if (!_fillingModels) SaveModelChoice(); };
             _model.Leave += (s, e) => { if (!_fillingModels) SaveModelChoice(); };
-            _onTop.Text = "Keep on top";
-            _onTop.AutoSize = true;
-            _onTop.Margin = new Padding(16, 6, 0, 0);
-            _onTop.CheckedChanged += (s, e) => TopMost = _onTop.Checked;
-            bar.Controls.AddRange(new Control[] { _provider, _model, _onTop });
-            right.Controls.Add(bar, 0, 0);
+            bar.Controls.AddRange(new Control[] { _provider, _model });
+            right.Controls.Add(bar, 0, 1);
 
             _flow.Dock = DockStyle.Fill;
             _flow.AutoScroll = true;
@@ -160,7 +194,7 @@ namespace Supervertaler.PromptEditor
             _flow.BackColor = SystemColors.Window;
             _flow.Padding = new Padding(8, 8, 8, 8);
             _flow.Resize += (s, e) => FitBlocks();
-            right.Controls.Add(_flow, 0, 1);
+            right.Controls.Add(_flow, 0, 2);
 
             var inputRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, AutoSize = true, Padding = new Padding(6, 4, 6, 0), BackColor = Ui.Chrome };
             inputRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -168,46 +202,51 @@ namespace Supervertaler.PromptEditor
             _input.Multiline = true;
             _input.AcceptsReturn = true;
             _input.ScrollBars = ScrollBars.Vertical;
-            _input.Height = 80;
+            _input.Height = 72;
             _input.Dock = DockStyle.Fill;
             _input.KeyDown += OnInputKeyDown;
             _send.Text = "Send";
-            _send.Width = 80;
+            _send.Width = 72;
             _send.Height = 32;
             _send.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _send.Click += (s, e) => { if (Busy) Stop(); else SendTyped(); };
             inputRow.Controls.Add(_input, 0, 0);
             inputRow.Controls.Add(_send, 1, 0);
-            right.Controls.Add(inputRow, 0, 2);
+            right.Controls.Add(inputRow, 0, 3);
 
             _status.Dock = DockStyle.Fill;
             _status.AutoSize = true;
             _status.Padding = new Padding(8, 4, 8, 6);
             _status.ForeColor = SystemColors.GrayText;
             _status.BackColor = Ui.Chrome;
-            _status.Text = "Enter sends · Shift+Enter starts a new line · Esc stops a reply";
-            right.Controls.Add(_status, 0, 3);
+            _status.Text = Hint;
+            right.Controls.Add(_status, 0, 4);
         }
 
-        protected override void OnShown(EventArgs e)
+        private void ToggleList()
         {
-            base.OnShown(e);
-            _input.Focus();
+            _split.Panel1Collapsed = !_split.Panel1Collapsed;
+            if (!_split.Panel1Collapsed)
+            {
+                // A third of the panel, between 160 and 260 logical pixels.
+                var scale = DeviceDpi / 96f;
+                _split.SplitterDistance = (int)Math.Max(160 * scale, Math.Min(260 * scale, _split.Width / 3f));
+            }
         }
 
-        protected override void OnKeyDown(KeyEventArgs e)
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
-            if (e.KeyCode == Keys.Escape && Busy) { Stop(); e.Handled = true; return; }
-            if (e.Control && e.KeyCode == Keys.N && !Busy) { NewChat(); e.Handled = true; return; }
-            base.OnKeyDown(e);
+            if (keyData == Keys.Escape && Busy) { Stop(); return true; }
+            if (keyData == (Keys.Control | Keys.N) && !Busy) { NewChat(); return true; }
+            return base.ProcessCmdKey(ref msg, keyData);
         }
 
-        protected override void OnFormClosing(FormClosingEventArgs e)
+        protected override void Dispose(bool disposing)
         {
-            // A reply still on its way is abandoned; the question stays saved and
-            // shows "Not answered" next time.
-            try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
-            base.OnFormClosing(e);
+            // A reply still on its way is abandoned when the editor closes; the
+            // question stays saved and shows "Not answered" next time.
+            if (disposing) { try { _cts?.Cancel(); } catch (ObjectDisposedException) { } }
+            base.Dispose(disposing);
         }
 
         private void OnInputKeyDown(object sender, KeyEventArgs e)
@@ -395,7 +434,7 @@ namespace Supervertaler.PromptEditor
             ShowMessages();
             Status(skipped > 0
                 ? skipped + (skipped == 1 ? " damaged line was" : " damaged lines were") + " left out of this chat."
-                : "Enter sends · Shift+Enter starts a new line · Esc stops a reply", problem: skipped > 0);
+                : Hint, problem: skipped > 0);
             _input.Focus();
         }
 
@@ -405,7 +444,7 @@ namespace Supervertaler.PromptEditor
             if (s == null) return;
             using (var d = new TextInputDialog("Rename chat", "Name:", s.Title))
             {
-                if (d.ShowDialog(this) != DialogResult.OK || string.IsNullOrWhiteSpace(d.Value)) return;
+                if (d.ShowDialog(FindForm()) != DialogResult.OK || string.IsNullOrWhiteSpace(d.Value)) return;
                 try
                 {
                     var info = ChatStore.ReadInfo(s.Folder);
@@ -424,7 +463,7 @@ namespace Supervertaler.PromptEditor
         {
             var s = SelectedSummary;
             if (s == null || Busy) return;
-            var answer = MessageBox.Show(this, "Move the chat “" + s.Title + "” to the Recycle Bin?", WindowTitle,
+            var answer = MessageBox.Show(FindForm(), "Move the chat “" + s.Title + "” to the Recycle Bin?", "Supervertaler Chat",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
             if (answer != DialogResult.Yes) return;
             try
@@ -724,7 +763,7 @@ namespace Supervertaler.PromptEditor
                 "Ask anything about your translation work: term choices, wording, style, research.\r\n" +
                 "Replies come from the model chosen above, on your own API key.", null, null, this));
             _flow.ResumeLayout();
-            Status("Enter sends · Shift+Enter starts a new line · Esc stops a reply");
+            Status(Hint);
         }
 
         private void ShowMessages()
@@ -831,7 +870,7 @@ namespace Supervertaler.PromptEditor
             private readonly ChatTextBox _text;
             private readonly FlowLayoutPanel _links;
 
-            public MessageBlock(ChatMessage m, ChatForm owner, string modelLabel = null)
+            public MessageBlock(ChatMessage m, ChatPanel owner, string modelLabel = null)
             {
                 var mine = m.Role == ChatRole.User;
                 Margin = new Padding(0, 0, 0, 10);
@@ -891,7 +930,7 @@ namespace Supervertaler.PromptEditor
         {
             public readonly bool Transient;
 
-            public NoteBlock(string text, string actionText, Action action, ChatForm owner)
+            public NoteBlock(string text, string actionText, Action action, ChatPanel owner)
             {
                 Transient = actionText == "Retry" || action == null;
                 Margin = new Padding(0, 0, 0, 10);

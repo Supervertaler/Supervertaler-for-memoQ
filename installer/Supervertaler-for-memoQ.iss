@@ -138,7 +138,7 @@ Source: "{#SrcRoot}\Supervertaler.MemoQ.Preview\bin\Release\Supervertaler.MemoQ.
 ; get that without doing it themselves. The tile takes its icon from the exe's
 ; own Win32 icon, which already carries the mark, so nothing else is needed.
 Name: "{autoprograms}\Supervertaler for memoQ"; Filename: "{code:MemoQAddins}\Supervertaler.PromptEditor.exe"
-; Supervertaler Chat: the same program in its chat window (docs/design/memoq-chat-window.md).
+; Supervertaler Chat: opens the editor on its chat, or brings the open editor forward on it (docs/design/memoq-chat-window.md).
 Name: "{autoprograms}\Supervertaler Chat"; Filename: "{code:MemoQAddins}\Supervertaler.PromptEditor.exe"; Parameters: "--chat"
 
 [Code]
