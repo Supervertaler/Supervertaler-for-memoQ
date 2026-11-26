@@ -19,7 +19,7 @@ namespace Supervertaler.PromptEditor
     /// Falls back to the default class if msftedit.dll cannot be loaded, which
     /// on any Windows since XP SP1 it can.
     /// </summary>
-    internal sealed class FastRichTextBox : RichTextBox
+    internal class FastRichTextBox : RichTextBox
     {
         private static readonly IntPtr MsftEdit = LoadLibrary("msftedit.dll");
 

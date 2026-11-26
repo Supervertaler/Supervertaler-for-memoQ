@@ -1,0 +1,963 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Supervertaler.Core;
+using Supervertaler.Core.Models;
+using Supervertaler.MemoQ.Core;
+using Supervertaler.MemoQ.Settings;
+
+namespace Supervertaler.PromptEditor
+{
+    /// <summary>
+    /// Supervertaler Chat for memoQ (step 1 of docs/design/memoq-chat-window.md):
+    /// a window of its own, outside memoQ, started with <c>--chat</c>. Saved
+    /// conversations on the left, the conversation on the right, a model choice
+    /// per conversation, Markdown replies with Copy, Stop and Retry, and the cost
+    /// of each reply.
+    ///
+    /// <para>State kept here, and why each piece is needed: the open conversation's
+    /// folder and its messages (what is on screen and what the next question is
+    /// sent with); the request in flight (so Stop can cancel it); the cost since
+    /// the window opened (shown under the box). Everything else is read from disk
+    /// through <see cref="ChatStore"/> when needed.</para>
+    ///
+    /// <para>Scale: designed for conversations of 10,000 messages and folders of
+    /// thousands of conversations. Only the newest <see cref="PageSize"/> messages
+    /// are drawn (older ones on request), only the last <see cref="WindowSize"/>
+    /// are sent, and the list reads <see cref="ListPage"/> conversations at a time.</para>
+    /// </summary>
+    internal sealed class ChatForm : Form
+    {
+        /// <summary>The window title; Program finds a running chat by it.</summary>
+        internal const string WindowTitle = "Supervertaler Chat";
+
+        /// <summary>Messages sent with each question, as in the Trados chat (10–13 there).</summary>
+        internal const int WindowSize = 12;
+        private const int PageSize = 50;
+        private const int ListPage = 200;
+
+        private const string SystemPrompt =
+            "You are Supervertaler Chat, an assistant for a professional translator who works in memoQ. " +
+            "Help with terminology, wording, style, research and anything else about their translation work. " +
+            "When asked for term or wording options, give several, say briefly how they differ and which you would pick. " +
+            "Be concise. Format answers in Markdown (bold, lists, tables, code blocks) where it helps reading.";
+
+        private readonly ListBox _list = new ListBox();
+        private readonly ComboBox _provider = new ComboBox();
+        private readonly ComboBox _model = new ComboBox();
+        private readonly CheckBox _onTop = new CheckBox();
+        private readonly FlowLayoutPanel _flow = new FlowLayoutPanel();
+        private readonly TextBox _input = new TextBox();
+        private readonly Button _send = new Button();
+        private readonly Label _status = new Label();
+        private readonly Button _newChat = new Button();
+
+        private string _currentDir;
+        private List<ChatMessage> _messages = new List<ChatMessage>();
+        private int _shownFrom;
+        private CancellationTokenSource _cts;
+        private bool _userStopped;
+        private decimal _sessionCost;
+        private bool _fillingModels;
+
+        internal static string ChatsDir => Path.Combine(SupervertalerPaths.Root, "memoq", "chats");
+
+        public ChatForm()
+        {
+            Font = Ui.Default;
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            Text = WindowTitle;
+            StartPosition = FormStartPosition.CenterScreen;
+            Size = new Size(1000, 720);
+            MinimumSize = new Size(560, 400);
+            KeyPreview = true;
+            AppIcon.Apply(this);
+
+            BuildLayout();
+            FillProviders();
+            SelectModel(SharedSettings.ProviderOr(LlmProviders.Anthropic), SharedSettings.ModelOr(""));
+            RefreshList(null);
+            ShowEmpty();
+        }
+
+        // ───────────────────────────── layout ─────────────────────────────
+
+        private void BuildLayout()
+        {
+            var split = new SplitContainer
+            {
+                Dock = DockStyle.Fill,
+                FixedPanel = FixedPanel.Panel1,
+                SplitterDistance = 230,
+                BackColor = Ui.Chrome
+            };
+            Controls.Add(split);
+
+            // Left: new chat + saved conversations.
+            _newChat.Text = "+ New chat";
+            _newChat.Dock = DockStyle.Top;
+            _newChat.Height = 32;
+            _newChat.Click += (s, e) => NewChat();
+            _list.Dock = DockStyle.Fill;
+            _list.IntegralHeight = false;
+            _list.BorderStyle = BorderStyle.None;
+            _list.SelectedIndexChanged += (s, e) => OnListSelected();
+            var listMenu = new ContextMenuStrip();
+            listMenu.Items.Add("Rename…", null, (s, e) => RenameSelected());
+            listMenu.Items.Add("Delete (to the Recycle Bin)", null, (s, e) => DeleteSelected());
+            listMenu.Items.Add(new ToolStripSeparator());
+            listMenu.Items.Add("Open folder", null, (s, e) => OpenSelectedFolder());
+            listMenu.Opening += (s, e) => { if (!(_list.SelectedItem is ListRow) || Busy) e.Cancel = true; };
+            _list.ContextMenuStrip = listMenu;
+            _list.MouseDown += (s, e) =>
+            {
+                if (e.Button != MouseButtons.Right) return;
+                var i = _list.IndexFromPoint(e.Location);
+                if (i >= 0 && !Busy) _list.SelectedIndex = i;
+            };
+            split.Panel1.Padding = new Padding(6);
+            split.Panel1.Controls.Add(_list);
+            split.Panel1.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 6 });
+            split.Panel1.Controls.Add(_newChat);
+
+            // Right: model bar, conversation, input.
+            var right = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, BackColor = SystemColors.Window };
+            right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            split.Panel2.Controls.Add(right);
+
+            var bar = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Padding = new Padding(6, 6, 6, 2), BackColor = Ui.Chrome };
+            bar.Controls.Add(new Label { Text = "Model:", AutoSize = true, Margin = new Padding(0, 7, 4, 0) });
+            _provider.DropDownStyle = ComboBoxStyle.DropDownList;
+            _provider.Width = 150;
+            _provider.SelectedIndexChanged += (s, e) => { if (!_fillingModels) OnProviderChanged(); };
+            _model.DropDownStyle = ComboBoxStyle.DropDown;
+            _model.Width = 300;
+            _model.DropDownWidth = 520;
+            _model.SelectedIndexChanged += (s, e) => { if (!_fillingModels) SaveModelChoice(); };
+            _model.Leave += (s, e) => { if (!_fillingModels) SaveModelChoice(); };
+            _onTop.Text = "Keep on top";
+            _onTop.AutoSize = true;
+            _onTop.Margin = new Padding(16, 6, 0, 0);
+            _onTop.CheckedChanged += (s, e) => TopMost = _onTop.Checked;
+            bar.Controls.AddRange(new Control[] { _provider, _model, _onTop });
+            right.Controls.Add(bar, 0, 0);
+
+            _flow.Dock = DockStyle.Fill;
+            _flow.AutoScroll = true;
+            _flow.FlowDirection = FlowDirection.TopDown;
+            _flow.WrapContents = false;
+            _flow.BackColor = SystemColors.Window;
+            _flow.Padding = new Padding(8, 8, 8, 8);
+            _flow.Resize += (s, e) => FitBlocks();
+            right.Controls.Add(_flow, 0, 1);
+
+            var inputRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, AutoSize = true, Padding = new Padding(6, 4, 6, 0), BackColor = Ui.Chrome };
+            inputRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            inputRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            _input.Multiline = true;
+            _input.AcceptsReturn = true;
+            _input.ScrollBars = ScrollBars.Vertical;
+            _input.Height = 80;
+            _input.Dock = DockStyle.Fill;
+            _input.KeyDown += OnInputKeyDown;
+            _send.Text = "Send";
+            _send.Width = 80;
+            _send.Height = 32;
+            _send.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _send.Click += (s, e) => { if (Busy) Stop(); else SendTyped(); };
+            inputRow.Controls.Add(_input, 0, 0);
+            inputRow.Controls.Add(_send, 1, 0);
+            right.Controls.Add(inputRow, 0, 2);
+
+            _status.Dock = DockStyle.Fill;
+            _status.AutoSize = true;
+            _status.Padding = new Padding(8, 4, 8, 6);
+            _status.ForeColor = SystemColors.GrayText;
+            _status.BackColor = Ui.Chrome;
+            _status.Text = "Enter sends · Shift+Enter starts a new line · Esc stops a reply";
+            right.Controls.Add(_status, 0, 3);
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            _input.Focus();
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape && Busy) { Stop(); e.Handled = true; return; }
+            if (e.Control && e.KeyCode == Keys.N && !Busy) { NewChat(); e.Handled = true; return; }
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            // A reply still on its way is abandoned; the question stays saved and
+            // shows "Not answered" next time.
+            try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
+            base.OnFormClosing(e);
+        }
+
+        private void OnInputKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Enter && !e.Shift)
+            {
+                e.SuppressKeyPress = true;
+                if (!Busy) SendTyped();
+            }
+        }
+
+        private void Status(string text, bool problem = false)
+        {
+            _status.Text = text;
+            _status.ForeColor = problem ? Ui.Accent : SystemColors.GrayText;
+        }
+
+        // ──────────────────────────── models ─────────────────────────────
+
+        private void FillProviders()
+        {
+            _fillingModels = true;
+            try
+            {
+                _provider.Items.Clear();
+                foreach (var p in LlmProviders.All) _provider.Items.Add(p);
+            }
+            finally { _fillingModels = false; }
+        }
+
+        /// <summary>Shows a provider and model; an unknown provider falls back to Anthropic.</summary>
+        private void SelectModel(string provider, string model)
+        {
+            _fillingModels = true;
+            try
+            {
+                var i = Array.FindIndex(LlmProviders.All, p => string.Equals(p, provider, StringComparison.OrdinalIgnoreCase));
+                _provider.SelectedIndex = i >= 0 ? i : 0;
+                FillModels();
+                var id = string.IsNullOrWhiteSpace(model) ? ModelCatalog.DefaultModelId(CurrentProvider) : model.Trim();
+                var entry = _model.Items.OfType<ModelCatalog.Entry>().FirstOrDefault(m => string.Equals(m.Id, id, StringComparison.OrdinalIgnoreCase));
+                if (entry != null) _model.SelectedItem = entry;
+                else _model.Text = id ?? "";
+            }
+            finally { _fillingModels = false; }
+        }
+
+        private void FillModels()
+        {
+            _model.Items.Clear();
+            foreach (var m in ModelCatalog.Entries(CurrentProvider, showAll: false)) _model.Items.Add(m);
+        }
+
+        private string CurrentProvider => _provider.SelectedItem as string ?? LlmProviders.Anthropic;
+
+        private string CurrentModel =>
+            (_model.SelectedItem as ModelCatalog.Entry)?.Id
+            ?? _model.Items.OfType<ModelCatalog.Entry>().FirstOrDefault(m => m.ToString() == _model.Text)?.Id
+            ?? (_model.Text ?? "").Trim();
+
+        private void OnProviderChanged()
+        {
+            SelectModel(CurrentProvider, null);
+            SaveModelChoice();
+        }
+
+        /// <summary>The model belongs to the conversation: a chat reopened later talks to the same one.</summary>
+        private void SaveModelChoice()
+        {
+            if (_currentDir == null) return;
+            try
+            {
+                var info = ChatStore.ReadInfo(_currentDir);
+                if (info.Provider == CurrentProvider && info.Model == CurrentModel) return;
+                info.Provider = CurrentProvider;
+                info.Model = CurrentModel;
+                ChatStore.WriteInfo(_currentDir, info);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                Status("The model choice could not be saved: " + ex.Message, problem: true);
+            }
+        }
+
+        // ───────────────────────── conversation list ─────────────────────────
+
+        private sealed class OlderRow
+        {
+            public int Skip;
+            public override string ToString() => "Show older chats…";
+        }
+
+        private bool _fillingList;
+
+        private void RefreshList(string select)
+        {
+            _fillingList = true;
+            try
+            {
+                _list.BeginUpdate();
+                _list.Items.Clear();
+                List<ChatSummary> rows;
+                try { rows = ChatStore.List(ChatsDir, 0, ListPage); }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    rows = new List<ChatSummary>();
+                    Status("The saved chats could not be read: " + ex.Message, problem: true);
+                }
+                AddRows(rows, 0);
+                if (select != null)
+                    _list.SelectedItem = _list.Items.OfType<ListRow>().FirstOrDefault(r => string.Equals(r.Summary.Folder, select, StringComparison.OrdinalIgnoreCase));
+            }
+            finally
+            {
+                _list.EndUpdate();
+                _fillingList = false;
+            }
+        }
+
+        private void AddRows(List<ChatSummary> rows, int skip)
+        {
+            foreach (var r in rows) _list.Items.Add(new ListRow(r));
+            if (rows.Count == ListPage) _list.Items.Add(new OlderRow { Skip = skip + ListPage });
+        }
+
+        /// <summary>A list entry: shows the title, keeps the summary.</summary>
+        private sealed class ListRow
+        {
+            public readonly ChatSummary Summary;
+            public ListRow(ChatSummary s) { Summary = s; }
+            public override string ToString() => Summary.Title;
+        }
+
+        private ChatSummary SelectedSummary => (_list.SelectedItem as ListRow)?.Summary;
+
+        private void OnListSelected()
+        {
+            if (_fillingList) return;
+            if (_list.SelectedItem is OlderRow older)
+            {
+                _fillingList = true;
+                try
+                {
+                    _list.Items.Remove(older);
+                    AddRows(ChatStore.List(ChatsDir, older.Skip, ListPage), older.Skip);
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    Status("The older chats could not be read: " + ex.Message, problem: true);
+                }
+                finally { _fillingList = false; }
+                return;
+            }
+            var s = SelectedSummary;
+            if (s == null || Busy || string.Equals(s.Folder, _currentDir, StringComparison.OrdinalIgnoreCase)) return;
+            OpenConversation(s.Folder);
+        }
+
+        private void NewChat()
+        {
+            if (Busy) return;
+            _currentDir = null;
+            _messages = new List<ChatMessage>();
+            _fillingList = true;
+            try { _list.ClearSelected(); } finally { _fillingList = false; }
+            SelectModel(SharedSettings.ProviderOr(LlmProviders.Anthropic), SharedSettings.ModelOr(""));
+            ShowEmpty();
+            _input.Focus();
+        }
+
+        private void OpenConversation(string dir)
+        {
+            int skipped;
+            List<ChatMessage> loaded;
+            try { loaded = ChatStore.Load(dir, out skipped); }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                Status("This chat could not be opened: " + ex.Message, problem: true);
+                return;
+            }
+            _currentDir = dir;
+            _messages = loaded;
+            var info = ChatStore.ReadInfo(dir);
+            SelectModel(info.Provider ?? SharedSettings.ProviderOr(LlmProviders.Anthropic), info.Model ?? SharedSettings.ModelOr(""));
+            ShowMessages();
+            Status(skipped > 0
+                ? skipped + (skipped == 1 ? " damaged line was" : " damaged lines were") + " left out of this chat."
+                : "Enter sends · Shift+Enter starts a new line · Esc stops a reply", problem: skipped > 0);
+            _input.Focus();
+        }
+
+        private void RenameSelected()
+        {
+            var s = SelectedSummary;
+            if (s == null) return;
+            using (var d = new TextInputDialog("Rename chat", "Name:", s.Title))
+            {
+                if (d.ShowDialog(this) != DialogResult.OK || string.IsNullOrWhiteSpace(d.Value)) return;
+                try
+                {
+                    var info = ChatStore.ReadInfo(s.Folder);
+                    info.Title = d.Value.Trim();
+                    ChatStore.WriteInfo(s.Folder, info);
+                    RefreshList(s.Folder);
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    Status("The chat could not be renamed: " + ex.Message, problem: true);
+                }
+            }
+        }
+
+        private void DeleteSelected()
+        {
+            var s = SelectedSummary;
+            if (s == null || Busy) return;
+            var answer = MessageBox.Show(this, "Move the chat “" + s.Title + "” to the Recycle Bin?", WindowTitle,
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+            if (answer != DialogResult.Yes) return;
+            try
+            {
+                Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(s.Folder,
+                    Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
+                    Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is OperationCanceledException)
+            {
+                Status("The chat could not be deleted: " + ex.Message, problem: true);
+                return;
+            }
+            if (string.Equals(s.Folder, _currentDir, StringComparison.OrdinalIgnoreCase)) NewChat();
+            RefreshList(_currentDir);
+        }
+
+        private void OpenSelectedFolder()
+        {
+            var s = SelectedSummary;
+            if (s == null) return;
+            try { System.Diagnostics.Process.Start("explorer.exe", "\"" + s.Folder + "\""); }
+            catch (Exception ex) { Status("The folder could not be opened: " + ex.Message, problem: true); }
+        }
+
+        // ─────────────────────────── sending ────────────────────────────
+
+        private bool Busy => _cts != null;
+
+        private void SetBusy(bool busy)
+        {
+            _send.Text = busy ? "Stop" : "Send";
+            _newChat.Enabled = !busy;
+            _list.Enabled = !busy;
+            _provider.Enabled = !busy;
+            _model.Enabled = !busy;
+        }
+
+        private void Stop()
+        {
+            _userStopped = true;
+            try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
+        }
+
+        private void SendTyped()
+        {
+            var text = (_input.Text ?? "").Trim();
+            if (text.Length == 0) return;
+            if (!CanSend(out var problem)) { Status(problem, problem: true); return; }
+
+            var question = new ChatMessage { Role = ChatRole.User, Content = text, Timestamp = DateTime.Now };
+            try
+            {
+                if (_currentDir == null)
+                {
+                    _currentDir = ChatStore.Create(ChatsDir,
+                        new ChatInfo { Title = ChatStore.TitleFrom(text), Provider = CurrentProvider, Model = CurrentModel },
+                        DateTime.Now);
+                    RefreshList(_currentDir);
+                }
+                // Saved before it is sent: a question is never lost to a failed call or a crash.
+                ChatStore.Append(_currentDir, question);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                Status("Your message could not be saved, so it was not sent: " + ex.Message, problem: true);
+                return;
+            }
+
+            _input.Clear();
+            if (_messages.Count == 0) _flow.Controls.Clear();
+            RemoveTransientBlocks();
+            _messages.Add(question);
+            AddBlock(new MessageBlock(question, this));
+            ScrollToEnd();
+            Answer();
+        }
+
+        private void Retry()
+        {
+            if (Busy || _messages.Count == 0 || _messages[_messages.Count - 1].Role != ChatRole.User) return;
+            if (!CanSend(out var problem)) { Status(problem, problem: true); return; }
+            RemoveTransientBlocks();
+            Answer();
+        }
+
+        private bool CanSend(out string problem)
+        {
+            problem = null;
+            if (!Licence.AiAllowed) { problem = Licence.PausedMessage; return false; }
+            if (CurrentModel.Length == 0) { problem = "No model is chosen. Pick one above."; return false; }
+            var key = ApiKeys.Resolve(CurrentProvider, null);
+            if (key.Problem != null) { problem = key.Problem; return false; }
+            if (LlmProviders.NeedsKey(CurrentProvider) && !key.HasKey)
+            {
+                problem = "No API key for " + CurrentProvider + ". Enter one in the prompt editor under Settings > Translation settings.";
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>What came back from one request, handed from the network thread to the window.</summary>
+        private sealed class Outcome
+        {
+            public ChatMessage Answer;
+            public PromptLogEntry Entry;
+            public string SaveProblem;
+            public Exception Error;
+        }
+
+        /// <summary>
+        /// Sends the conversation and shows the reply. The call and the saving run
+        /// off the window's thread; the result always comes back to the window's
+        /// thread through <see cref="OnUi"/>, whatever thread the network finished
+        /// on (relying on await to come back was what lost the "Not answered" note
+        /// in testing). The reply is saved even when the window has been closed
+        /// meanwhile.
+        /// </summary>
+        private void Answer()
+        {
+            var dir = _currentDir;
+            var provider = CurrentProvider;
+            var model = CurrentModel;
+            var key = ApiKeys.Resolve(provider, null).Key;
+            var endpoint = (SharedSettings.EndpointOr("") ?? "").Trim();
+            var window = Window(_messages);
+
+            _userStopped = false;
+            var cts = new CancellationTokenSource();
+            _cts = cts;
+            var token = cts.Token;
+            SetBusy(true);
+            var thinking = new NoteBlock("Thinking…", null, null, this);
+            AddBlock(thinking);
+            ScrollToEnd();
+            Status("Waiting for " + model + "…  (Esc stops)");
+
+            Task.Run(async () =>
+            {
+                // Nothing in here touches a control.
+                PromptLogEntry entry = null;
+                EventHandler<PromptLogEntry> onLogged = (s, e) => { if (ReferenceEquals(e.Messages, window)) entry = e; };
+                LlmClient.PromptCompleted += onLogged;
+                try
+                {
+                    string reply;
+                    using (var client = LlmProviders.CreateClient(provider, model, key, endpoint))
+                    {
+                        reply = await client.SendChatAsync(window, SystemPrompt, null, token,
+                            PromptLogFeature.Chat, enablePromptCaching: true).ConfigureAwait(false);
+                    }
+                    if (string.IsNullOrWhiteSpace(reply)) throw new InvalidOperationException("The model sent an empty reply.");
+
+                    var answer = new ChatMessage { Role = ChatRole.Assistant, Content = reply, Timestamp = DateTime.Now };
+                    string saveProblem = null;
+                    try { ChatStore.Append(dir, answer); }
+                    catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                    {
+                        saveProblem = "The reply is shown but could not be saved: " + ex.Message;
+                    }
+                    return new Outcome { Answer = answer, Entry = entry, SaveProblem = saveProblem };
+                }
+                catch (Exception ex)
+                {
+                    return new Outcome { Error = ex };
+                }
+                finally
+                {
+                    LlmClient.PromptCompleted -= onLogged;
+                }
+            }).ContinueWith(t => OnUi(() => Finish(t.Result, dir, model, thinking, cts)), TaskScheduler.Default);
+        }
+
+        /// <summary>Runs on the window's thread; does nothing once the window is closed.</summary>
+        private void OnUi(Action action)
+        {
+            try
+            {
+                if (!IsDisposed && IsHandleCreated) BeginInvoke(action);
+            }
+            catch (InvalidOperationException) { } // closed meanwhile: the question, and any reply, are saved
+        }
+
+        private void Finish(Outcome o, string dir, string model, NoteBlock thinking, CancellationTokenSource cts)
+        {
+            try
+            {
+                RemoveBlock(thinking);
+                if (o.Error == null)
+                {
+                    if (string.Equals(dir, _currentDir, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _messages.Add(o.Answer);
+                        AddBlock(new MessageBlock(o.Answer, this, model));
+                        ScrollToEnd();
+                    }
+                    if (o.SaveProblem != null) Status(o.SaveProblem, problem: true);
+                    else Status(CostLine(o.Entry));
+                }
+                else
+                {
+                    var stopped = o.Error is OperationCanceledException && _userStopped;
+                    var message = stopped ? "Stopped. Your question is saved." : "Not answered: " + Friendly(o.Error);
+                    if (string.Equals(dir, _currentDir, StringComparison.OrdinalIgnoreCase))
+                    {
+                        AddBlock(new NoteBlock(message, "Retry", Retry, this));
+                        ScrollToEnd();
+                    }
+                    Status(stopped ? "Stopped." : Friendly(o.Error), problem: !stopped);
+                }
+            }
+            catch (Exception ex)
+            {
+                // Never silent: whatever went wrong drawing the result is said.
+                Status("The reply could not be shown: " + ex.Message, problem: true);
+            }
+            finally
+            {
+                if (ReferenceEquals(_cts, cts)) _cts = null;
+                cts.Dispose();
+                SetBusy(false);
+                _input.Focus();
+            }
+        }
+
+        private string CostLine(PromptLogEntry entry)
+        {
+            if (entry == null) return "Reply received.";
+            if (!entry.IsCostKnown) return "Cost of this reply: not known for this model.";
+            var cost = entry.ActualCost ?? entry.EstimatedCost;
+            _sessionCost += cost;
+            var cached = entry.ActualCacheReadTokens.GetValueOrDefault() > 0
+                ? " (" + entry.ActualCacheReadTokens.Value.ToString("N0", CultureInfo.CurrentCulture) + " tokens from cache)"
+                : "";
+            return "This reply " + Money(cost) + cached + " · since this window opened " + Money(_sessionCost);
+        }
+
+        private static string Money(decimal d) =>
+            "$" + (d < 0.01m ? d.ToString("0.0000", CultureInfo.InvariantCulture) : d.ToString("0.00", CultureInfo.InvariantCulture));
+
+        private static string Friendly(Exception ex)
+        {
+            if (ex is OperationCanceledException) return "the request took too long and was stopped.";
+            var m = ex.Message ?? ex.GetType().Name;
+            return m.Length > 400 ? m.Substring(0, 400) + "…" : m;
+        }
+
+        /// <summary>
+        /// What goes to the AI: the last <see cref="WindowSize"/> messages, starting
+        /// with a question, with two questions in a row (one left unanswered, then a
+        /// new one) joined into one, since some providers refuse two in a row.
+        /// </summary>
+        internal static List<ChatMessage> Window(IList<ChatMessage> all)
+        {
+            var start = Math.Max(0, all.Count - WindowSize);
+            while (start < all.Count && all[start].Role != ChatRole.User) start++;
+
+            var result = new List<ChatMessage>();
+            for (int i = start; i < all.Count; i++)
+            {
+                var m = all[i];
+                if (m.Role == ChatRole.System) continue;
+                var last = result.Count > 0 ? result[result.Count - 1] : null;
+                if (last != null && last.Role == m.Role)
+                {
+                    result[result.Count - 1] = new ChatMessage
+                    {
+                        Role = m.Role,
+                        Content = last.Content + "\n\n" + m.Content,
+                        Images = Join(last.Images, m.Images),
+                        Documents = Join(last.Documents, m.Documents),
+                        Timestamp = m.Timestamp
+                    };
+                }
+                else
+                {
+                    result.Add(m);
+                }
+            }
+            return result;
+        }
+
+        private static List<T> Join<T>(List<T> a, List<T> b)
+        {
+            if (a == null || a.Count == 0) return b;
+            if (b == null || b.Count == 0) return a;
+            return a.Concat(b).ToList();
+        }
+
+        // ─────────────────────────── drawing ────────────────────────────
+
+        private void ShowEmpty()
+        {
+            _flow.SuspendLayout();
+            ClearBlocks();
+            AddBlock(new NoteBlock(
+                "Ask anything about your translation work: term choices, wording, style, research.\r\n" +
+                "Replies come from the model chosen above, on your own API key.", null, null, this));
+            _flow.ResumeLayout();
+            Status("Enter sends · Shift+Enter starts a new line · Esc stops a reply");
+        }
+
+        private void ShowMessages()
+        {
+            _flow.SuspendLayout();
+            ClearBlocks();
+            _shownFrom = Math.Max(0, _messages.Count - PageSize);
+            if (_shownFrom > 0)
+                AddBlock(new NoteBlock(_shownFrom + " earlier messages", "Show more", ShowEarlier, this));
+            for (int i = _shownFrom; i < _messages.Count; i++)
+                AddBlock(new MessageBlock(_messages[i], this));
+            if (_messages.Count > 0 && _messages[_messages.Count - 1].Role == ChatRole.User)
+                AddBlock(new NoteBlock("Not answered.", "Retry", Retry, this));
+            if (_messages.Count == 0) ShowEmpty();
+            _flow.ResumeLayout();
+            ScrollToEnd();
+        }
+
+        private void ShowEarlier()
+        {
+            if (_shownFrom == 0) return;
+            var from = Math.Max(0, _shownFrom - PageSize);
+            _flow.SuspendLayout();
+            // Remove the "earlier messages" row, insert the older ones at the top.
+            if (_flow.Controls.Count > 0 && _flow.Controls[0] is NoteBlock) RemoveBlock(_flow.Controls[0]);
+            var added = new List<Control>();
+            if (from > 0) added.Add(new NoteBlock(from + " earlier messages", "Show more", ShowEarlier, this));
+            for (int i = from; i < _shownFrom; i++) added.Add(new MessageBlock(_messages[i], this));
+            for (int i = 0; i < added.Count; i++)
+            {
+                AddBlock(added[i]);
+                _flow.Controls.SetChildIndex(added[i], i);
+            }
+            _shownFrom = from;
+            _flow.ResumeLayout();
+        }
+
+        private void ClearBlocks()
+        {
+            var old = _flow.Controls.Cast<Control>().ToList();
+            _flow.Controls.Clear();
+            foreach (var c in old) c.Dispose();
+        }
+
+        private void RemoveBlock(Control c)
+        {
+            if (c == null || c.IsDisposed) return;
+            _flow.Controls.Remove(c);
+            c.Dispose();
+        }
+
+        /// <summary>The "Not answered / Retry" and empty-chat notes go when a new message is sent.</summary>
+        private void RemoveTransientBlocks()
+        {
+            foreach (var n in _flow.Controls.OfType<NoteBlock>().Where(n => n.Transient).ToList()) RemoveBlock(n);
+        }
+
+        private void AddBlock(Control block)
+        {
+            block.Width = BlockWidth;
+            _flow.Controls.Add(block);
+        }
+
+        private int BlockWidth => Math.Max(200, _flow.ClientSize.Width - _flow.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth - 4);
+
+        private void FitBlocks()
+        {
+            var w = BlockWidth;
+            _flow.SuspendLayout();
+            foreach (Control c in _flow.Controls) c.Width = w;
+            _flow.ResumeLayout();
+        }
+
+        private void ScrollToEnd()
+        {
+            // After the rich text boxes have measured themselves.
+            BeginInvoke((Action)(() =>
+            {
+                if (IsDisposed || _flow.Controls.Count == 0) return;
+                _flow.ScrollControlIntoView(_flow.Controls[_flow.Controls.Count - 1]);
+                _flow.AutoScrollPosition = new Point(0, _flow.DisplayRectangle.Height);
+            }));
+        }
+
+        internal void CopyToClipboard(string text, string what)
+        {
+            try
+            {
+                Clipboard.SetText(string.IsNullOrEmpty(text) ? " " : text);
+                Status(what + " copied.");
+            }
+            catch (ExternalException ex)
+            {
+                Status("The clipboard is in use by another program: " + ex.Message, problem: true);
+            }
+        }
+
+        // ─────────────────────────── blocks ─────────────────────────────
+
+        /// <summary>One message: who said it, the text (Markdown drawn for replies), and Copy links.</summary>
+        private sealed class MessageBlock : Panel
+        {
+            private readonly Label _who;
+            private readonly ChatTextBox _text;
+            private readonly FlowLayoutPanel _links;
+
+            public MessageBlock(ChatMessage m, ChatForm owner, string modelLabel = null)
+            {
+                var mine = m.Role == ChatRole.User;
+                Margin = new Padding(0, 0, 0, 10);
+                Padding = new Padding(10, 6, 10, 6);
+                BackColor = mine ? Color.FromArgb(0xEE, 0xF3, 0xFB) : SystemColors.Window;
+                if (SystemInformation.HighContrast) BackColor = SystemColors.Window;
+
+                _who = new Label
+                {
+                    AutoSize = true,
+                    Text = (mine ? "You" : "Supervertaler" + (modelLabel != null ? " · " + modelLabel : ""))
+                           + "   " + m.Timestamp.ToString("g", CultureInfo.CurrentCulture),
+                    ForeColor = SystemColors.GrayText,
+                    Location = new Point(Padding.Left, Padding.Top)
+                };
+                Controls.Add(_who);
+
+                _text = new ChatTextBox { BackColor = BackColor };
+                var shown = string.IsNullOrEmpty(m.DisplayContent) ? m.Content : m.DisplayContent;
+                if (mine) _text.Text = shown ?? "";
+                else _text.Rtf = ChatMarkdown.Convert(shown ?? "");
+                _text.ContentsResized += (s, e) =>
+                {
+                    var h = e.NewRectangle.Height + 6;
+                    if (_text.Height != h) { _text.Height = h; LayoutBlock(); }
+                };
+                Controls.Add(_text);
+
+                _links = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = BackColor, Margin = Padding.Empty };
+                var raw = m.Content ?? "";
+                AddLink(_links, "Copy", () => owner.CopyToClipboard(raw, mine ? "Your message" : "The reply (as Markdown)"));
+                if (!mine)
+                    AddLink(_links, "Copy as plain text", () => owner.CopyToClipboard(ChatMarkdown.StripMarkdown(raw), "The reply (plain text)"));
+                Controls.Add(_links);
+            }
+
+            protected override void OnSizeChanged(EventArgs e)
+            {
+                base.OnSizeChanged(e);
+                if (_text == null) return;
+                _text.Width = Math.Max(50, Width - Padding.Horizontal);
+                LayoutBlock();
+            }
+
+            private void LayoutBlock()
+            {
+                var y = _who.Bottom + 2;
+                _text.Location = new Point(Padding.Left, y);
+                _links.Location = new Point(Padding.Left - 3, _text.Bottom);
+                var h = _links.Bottom + Padding.Bottom;
+                if (Height != h) Height = h;
+            }
+        }
+
+        /// <summary>A grey line: a hint, "Thinking…", or "Not answered" with an action.</summary>
+        private sealed class NoteBlock : Panel
+        {
+            public readonly bool Transient;
+
+            public NoteBlock(string text, string actionText, Action action, ChatForm owner)
+            {
+                Transient = actionText == "Retry" || action == null;
+                Margin = new Padding(0, 0, 0, 10);
+                Padding = new Padding(10, 6, 10, 6);
+                var row = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Dock = DockStyle.Fill };
+                row.Controls.Add(new Label { Text = text, AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(0, 3, 8, 3) });
+                if (actionText != null) AddLink(row, actionText, action);
+                Controls.Add(row);
+                Height = 40;
+                row.SizeChanged += (s, e) => Height = row.PreferredSize.Height + Padding.Vertical;
+            }
+        }
+
+        private static void AddLink(FlowLayoutPanel row, string text, Action action)
+        {
+            var link = new LinkLabel { Text = text, AutoSize = true, Margin = new Padding(3, 3, 12, 3), LinkColor = SystemColors.HotTrack };
+            link.LinkClicked += (s, e) => action();
+            row.Controls.Add(link);
+        }
+
+        /// <summary>
+        /// A read-only rich text box that grows to its text and passes the mouse
+        /// wheel to the conversation, so scrolling works wherever the pointer is.
+        /// </summary>
+        private sealed class ChatTextBox : FastRichTextBox
+        {
+            private const int WM_MOUSEWHEEL = 0x020A;
+
+            [DllImport("user32.dll")]
+            private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+            public ChatTextBox()
+            {
+                ReadOnly = true;
+                BorderStyle = BorderStyle.None;
+                ScrollBars = RichTextBoxScrollBars.None;
+                WordWrap = true;
+                DetectUrls = true;
+                TabStop = false;
+                Height = 20;
+                LinkClicked += (s, e) =>
+                {
+                    // Web links only: a reply is model output, and a file: link
+                    // handed to the shell would run whatever it points at.
+                    Uri uri;
+                    if (!Uri.TryCreate(e.LinkText, UriKind.Absolute, out uri)) return;
+                    if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) return;
+                    try { System.Diagnostics.Process.Start(uri.AbsoluteUri); } catch { }
+                };
+            }
+
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == WM_MOUSEWHEEL)
+                {
+                    for (var p = Parent; p != null; p = p.Parent)
+                    {
+                        if (p is FlowLayoutPanel f && f.AutoScroll)
+                        {
+                            SendMessage(f.Handle, m.Msg, m.WParam, m.LParam);
+                            return;
+                        }
+                    }
+                }
+                base.WndProc(ref m);
+            }
+        }
+    }
+}

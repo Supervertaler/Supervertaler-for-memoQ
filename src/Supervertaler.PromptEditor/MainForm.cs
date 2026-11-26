@@ -242,6 +242,10 @@ namespace Supervertaler.PromptEditor
             // and the website call it, so a user who has read about AutoPrompt
             // finds a button called AutoPrompt. The tooltip carries the
             // explanation the name drops.
+            memoqMenu.DropDownItems.Add(new ToolStripMenuItem("&Chat with the AI…", null, (s, e) => OpenChat())
+            {
+                ToolTipText = "Opens Supervertaler Chat in a window of its own"
+            });
             memoqMenu.DropDownItems.Add(new ToolStripMenuItem("&Sync with memoQ now", null, (s, e) => SyncProject()));
             memoqMenu.DropDownItems.Add(new ToolStripMenuItem("&FigureLens…", null, (s, e) => ShowImages()));
             memoqMenu.DropDownItems.Add(new ToolStripMenuItem("&AutoPrompt…", null, (s, e) => DraftForProject())
@@ -2943,6 +2947,23 @@ namespace Supervertaler.PromptEditor
             catch (Exception ex)
             {
                 _status.Text = "Sync with memoQ failed: " + ex.Message;
+            }
+        }
+
+        /// <summary>
+        /// Starts Supervertaler Chat as its own process (this program with
+        /// <c>--chat</c>), so it keeps running when the editor is closed. A chat that
+        /// is already open comes to the front instead (Program.RunChat).
+        /// </summary>
+        private void OpenChat()
+        {
+            try
+            {
+                System.Diagnostics.Process.Start(Application.ExecutablePath, "--chat");
+            }
+            catch (Exception ex)
+            {
+                _status.Text = "Supervertaler Chat could not be started: " + ex.Message;
             }
         }
 

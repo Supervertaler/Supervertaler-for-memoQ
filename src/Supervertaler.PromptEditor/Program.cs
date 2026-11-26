@@ -28,6 +28,33 @@ namespace Supervertaler.PromptEditor
             catch { }
         }
 
+        private static void RunChat()
+        {
+            bool createdNew;
+            using (var only = new System.Threading.Mutex(true, "Supervertaler.memoQ.Chat.Single", out createdNew))
+            {
+                if (!createdNew)
+                {
+                    // Open already: bring that window to the front instead.
+                    ChatWindowFinder.BringToFront(ChatForm.WindowTitle);
+                    return;
+                }
+
+                Supervertaler.MemoQ.Core.Licence.Start(EditorLog);
+                Supervertaler.Core.ApiKeyStore.Log = EditorLog;
+                try
+                {
+                    Application.Run(new ChatForm());
+                }
+                catch (Exception ex)
+                {
+                    EditorLog("chat: could not start: " + ex);
+                    MessageBox.Show("Supervertaler Chat could not start." + Environment.NewLine + Environment.NewLine + ex,
+                        "Supervertaler", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
+        }
+
         [STAThread]
         private static void Main(string[] args)
         {
@@ -38,6 +65,15 @@ namespace Supervertaler.PromptEditor
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+
+            // Supervertaler Chat: the same program, its own window and its own
+            // single-instance check, so the chat and the prompt editor can be open
+            // side by side (docs/design/memoq-chat-window.md).
+            if (args != null && args.Length > 0 && string.Equals(args[0], "--chat", StringComparison.OrdinalIgnoreCase))
+            {
+                RunChat();
+                return;
+            }
 
             // A single instance keeps two windows from writing the same file.
             // The library is a folder of files with no locking of its own, so

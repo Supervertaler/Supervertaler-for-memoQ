@@ -6,6 +6,12 @@ matches the Supervertaler for Trados changelog – one bold headline per bullet,
 a ★ on the things a release would be announced for – so the two read alike and
 any release tooling that buckets on these headings works for both.
 
+## [Unreleased]
+
+### Added
+
+- ★ **Supervertaler Chat: talk to the AI about your translation work, in a window of its own.** Open it from the Start menu (**Supervertaler Chat**) or from the editor’s **memoQ → Chat with the AI…**. Ask about term choices, wording, style or anything else; replies are formatted (bold, lists, tables) and have **Copy** and **Copy as plain text** links. Each conversation is saved and listed on the left, where you can rename it or move it to the Recycle Bin, and talks to the model chosen above it, on your own API key. **Stop** (or Esc) ends a reply; a question that was stopped or failed stays saved with a **Retry** link. The line under the box shows what each reply cost. Conversations are kept in the chats folder inside your Supervertaler data folder. This first version does not yet see your memoQ project; attaching images and files comes next.
+
 ## [0.1.33] – 2026-11-26
 
 ### Changed

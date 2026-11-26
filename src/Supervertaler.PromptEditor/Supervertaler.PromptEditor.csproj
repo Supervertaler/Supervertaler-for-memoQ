@@ -68,6 +68,9 @@
   <ItemGroup>
     <!-- For the bridge client (AutoPrompt): not in net48's default SDK reference set. -->
     <Reference Include="System.Net.Http" />
+    <!-- FileSystem.DeleteDirectory to the Recycle Bin, for deleting a saved chat
+         (ChatForm). A framework assembly, so nothing is deployed. -->
+    <Reference Include="Microsoft.VisualBasic" />
     <!-- For reading the Trados key store, which is JSON. -->
     <Reference Include="System.Runtime.Serialization" />
     <!-- For the font's own character map, which is how a missing icon
