@@ -197,6 +197,10 @@ namespace Supervertaler.PromptEditor
 
             // Right: buttons, model, conversation, input, status.
             var right = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, BackColor = SystemColors.Window };
+            // The one column is exactly the panel's width. Left unstyled it sized
+            // itself to its widest content, which could be wider than the panel,
+            // so the right side of the chat was cut off (laptop, 27 Nov 2026).
+            right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));

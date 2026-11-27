@@ -33,7 +33,6 @@ namespace Supervertaler.PromptEditor
         /// <summary>...and narrow again below this one.</summary>
         internal const int NarrowBelow = 920;
 
-        private const int DefaultChatWidth = 440;
         private const int MinChatWidth = 340;
         private const int MinPromptWidth = 420;
 
@@ -55,8 +54,16 @@ namespace Supervertaler.PromptEditor
         private bool _promptPaneEmpty = true;
         private bool _arranging;
 
-        /// <summary>The chat column's width in the wide layout, logical px (saved in window.txt).</summary>
-        internal int ChatWidthLogical { get; set; } = DefaultChatWidth;
+        /// <summary>
+        /// The chat column's width in the wide layout, logical px, once the user has
+        /// dragged the divider (saved in window.txt). Until then the chat and the
+        /// prompt share the space evenly (Michael, 27 Nov 2026: the chat was narrow
+        /// beside a wide prompt).
+        /// </summary>
+        internal int ChatWidthLogical { get; set; }
+
+        /// <summary>True once the user has dragged the divider: then <see cref="ChatWidthLogical"/> holds.</summary>
+        internal bool ChatWidthChosen { get; set; }
 
         /// <summary>True when the chat is beside the prompt (for tests and the menu).</summary>
         internal bool ChatIsWide => _wide;
@@ -83,6 +90,7 @@ namespace Supervertaler.PromptEditor
                 if (Control.MouseButtons != MouseButtons.Left) return;
                 if (_arranging || !_wide || _popout != null || _promptChat.Panel2Collapsed || _promptChat.Panel1Collapsed) return;
                 ChatWidthLogical = ToLogical(_promptChat.Panel2.Width);
+                ChatWidthChosen = true;
             };
 
             _viewTabs = new ToolStrip
@@ -163,7 +171,9 @@ namespace Supervertaler.PromptEditor
                 {
                     _viewTabs.Visible = false;
                     var total = _promptChat.Width;
-                    var chat = ToPixels(Math.Max(MinChatWidth, ChatWidthLogical));
+                    var chat = ChatWidthChosen
+                        ? ToPixels(Math.Max(MinChatWidth, ChatWidthLogical))
+                        : Math.Max(ToPixels(MinChatWidth), (total - _promptChat.SplitterWidth) / 2);
                     chat = Math.Min(chat, total - ToPixels(MinPromptWidth) - _promptChat.SplitterWidth);
                     if (chat > 0)
                         _promptChat.SplitterDistance = Math.Max(1, total - chat - _promptChat.SplitterWidth);

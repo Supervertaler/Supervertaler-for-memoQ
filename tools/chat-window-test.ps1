@@ -918,6 +918,8 @@ Handles '# ---- the chat inside the edi'
 $geometry = Join-Path $env:LOCALAPPDATA 'Supervertaler.PromptEditor\window.txt'
 $geometryBefore = if (Test-Path $geometry) { [IO.File]::ReadAllBytes($geometry) } else { $null }
 try {
+    # The shipped prompts, as a real installation has them, in the test's own folder.
+    [void][Activator]::CreateInstance($editor.GetType('Supervertaler.Core.PromptLibrary')).EnsureDefaultPrompts()
     $mt = $editor.GetType('Supervertaler.PromptEditor.MainForm')
     $main = [Activator]::CreateInstance($mt, [object[]]@($null))
     $main.StartPosition = 'Manual'
@@ -950,12 +952,27 @@ try {
     AreaTo 1400
     Check ((Wide) -and -not $pc.Panel1Collapsed -and -not $pc.Panel2Collapsed -and -not $tabs.Visible) "wide ($(AreaLogical) px): prompt and chat side by side, no tabs"
     $chatLogical = [int][Math]::Round($pc.Panel2.Width * 96.0 / [Math]::Max(96, $dpi))
-    Check ($chatLogical -ge 420 -and $chatLogical -le 460) "wide: the chat column has its default width ($chatLogical px)"
+    Check ([Math]::Abs($chatLogical - 700) -le 6) "wide: prompt and chat share the space evenly until the divider is dragged ($chatLogical of 1400 px)"
+    $sel = (M '_tree').SelectedNode
+    Check ($sel -ne $null -and $sel.Tag -ne $null -and $sel.Tag.GetType().Name -eq 'PromptTemplate' -and $sel.Tag.Name -eq 'Default Translation Prompt') "the window opens on the Default Translation Prompt, not an empty pane ($(if ($sel) { $sel.Text }))"
+    # A width the user dragged to is kept, and saved with a mark that says so.
+    $mt.GetProperty('ChatWidthLogical', $Inst).SetValue($main, 520)
+    $mt.GetProperty('ChatWidthChosen', $Inst).SetValue($main, $true)
+    MCall 'ApplyChatLayout' @()
+    $chatLogical = [int][Math]::Round($pc.Panel2.Width * 96.0 / [Math]::Max(96, $dpi))
+    Check ([Math]::Abs($chatLogical - 520) -le 6) "a dragged width is kept ($chatLogical px)"
+    MCall 'SaveWindowGeometry' @()
+    Check ((Get-Content -Raw $geometry).Trim() -match ',520,1$') "and saved as chosen (window.txt ends $(((Get-Content -Raw $geometry).Trim() -split ',')[-2..-1] -join ','))"
+    $mt.GetProperty('ChatWidthChosen', $Inst).SetValue($main, $false)
+    MCall 'ApplyChatLayout' @()
 
     (F2 $panel '_input').Text = 'half-typed question'
     AreaTo 700
     Check (-not (Wide) -and $tabs.Visible) "narrow ($(AreaLogical) px): tabs shown"
-    Check ($pc.Panel1Collapsed -and -not $pc.Panel2Collapsed) "narrow, no prompt open: the Chat tab is showing"
+    Check ($pc.Panel2Collapsed -and -not $pc.Panel1Collapsed) "narrow, a prompt open: the Prompt tab is showing"
+    ($mt.GetField('_tabChat', $Inst).GetValue($main)).PerformClick()
+    Pump { $false } 0.2
+    Check ($pc.Panel1Collapsed -and -not $pc.Panel2Collapsed) "and the Chat tab shows the chat"
     Check ((F2 $panel '_input').Text -eq 'half-typed question') "what was being typed survives the switch"
 
     AreaTo 960
