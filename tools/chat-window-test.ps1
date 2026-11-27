@@ -626,6 +626,10 @@ Check ($pick.Invoke($null, @('UglyToad.PdfPig')) -like '*\Supervertaler-PdfPig\U
 
 AddFiles @($textPdf, $scanPdf, $halfPdf)
 $c = ChoiceFor 'report.pdf'
+# Every chip's remove link: a whole ✕, inside its chip, with a tooltip (211).
+$tipsObj = F '_tips'
+$badRemove = @(@((F '_attachStrip').Controls) | ForEach-Object { $chip = $_; @($chip.Controls) | Where-Object { $_ -is [Windows.Forms.LinkLabel] -and $_.Text -like '✕*' } | Where-Object { $_.Right -gt $chip.ClientSize.Width -or $_.Bottom -gt $chip.ClientSize.Height -or $_.Width -lt $_.PreferredSize.Width -or $tipsObj.GetToolTip($_) -notlike 'Remove this attachment*' } })
+Check ($badRemove.Count -eq 0 -and @((F '_attachStrip').Controls).Count -eq 3) "each chip's ✕ is whole, inside its chip, and says 'Remove this attachment'"
 Check ($c.HasText -and $c.Text -match '\[Page 1\]' -and $c.Text -match 'bolt is M8' -and $c.Text -match '\[Page 3\]' -and $c.Pages -eq 3) "PdfPig reads the text of a 3-page PDF, page by page"
 Check ((@(PendingDocs) | Where-Object { $_.FileName -eq 'report.pdf' }).Pages -eq 3) "and its page count"
 $s = ChoiceFor 'scan.pdf'
@@ -962,8 +966,13 @@ Handles '# ---- the chat inside the edi'
 # ---- the chat inside the editor window: wide, narrow, popped out --------------
 # The real editor window, off-screen. Closing it writes the user's real
 # window.txt (its size and dividers), so that file is put back afterwards.
-$geometry = Join-Path $env:LOCALAPPDATA 'Supervertaler.PromptEditor\window.txt'
+# Found as the editor finds it: [Environment]::GetFolderPath ignores a redirected
+# LOCALAPPDATA, so $env:LOCALAPPDATA could name another file and the user's real one
+# was then written but never put back (27 Nov). The checks start without the user's
+# file, so its own sizes and dragged divider do not decide them.
+$geometry = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Supervertaler.PromptEditor\window.txt'
 $geometryBefore = if (Test-Path $geometry) { [IO.File]::ReadAllBytes($geometry) } else { $null }
+if ($null -ne $geometryBefore) { Remove-Item -LiteralPath $geometry -Force }
 try {
     # The shipped prompts, as a real installation has them, in the test's own folder.
     [void][Activator]::CreateInstance($editor.GetType('Supervertaler.Core.PromptLibrary')).EnsureDefaultPrompts()

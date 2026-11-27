@@ -1437,6 +1437,7 @@ namespace Supervertaler.PromptEditor
                 var captured = img;
                 remove.LinkClicked += (s, e) => { _pending.Remove(captured); _sizeWarned = false; RefreshStrip(); Status(_pending.Count + _pendingDocs.Count > 0 ? PendingLine() : Hint); };
                 _tips.SetToolTip(pic, img.FileName + " (" + img.Width + " × " + img.Height + ")");
+                _tips.SetToolTip(remove, "Remove this attachment");
                 chip.Controls.Add(pic);
                 chip.Controls.Add(remove);
                 _attachStrip.Controls.Add(chip);
@@ -1451,7 +1452,7 @@ namespace Supervertaler.PromptEditor
                 var remove = new LinkLabel { Text = isPdf ? "✕" : "✕ remove", AutoSize = true, LinkColor = SystemColors.HotTrack };
                 remove.Location = new Point(isPdf ? 168 : 4, 52);
                 remove.LinkClicked += (s, e) => { _pendingDocs.Remove(captured); _pdf.Remove(captured); _sizeWarned = false; RefreshStrip(); Status(_pending.Count + _pendingDocs.Count > 0 ? PendingLine() : Hint); };
-                _tips.SetToolTip(remove, "Remove " + doc.FileName);
+                _tips.SetToolTip(remove, "Remove this attachment (" + doc.FileName + ")");
                 _tips.SetToolTip(title, isPdf ? doc.FileName + Environment.NewLine + PdfTip(doc, choice) : doc.FileName);
                 if (isPdf) chip.Controls.Add(PdfModeLink(doc, choice));
                 chip.Controls.Add(title);
