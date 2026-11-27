@@ -88,6 +88,18 @@ try {
         Say "--  prompt editor not staged; skipped"
     }
 
+    # The editor's PDF text reader (PdfPig) and its helpers, in a SUBFOLDER:
+    # memoQ loads every .dll directly in Addins at start-up, never one in a
+    # subfolder, and the editor finds them there itself (MemoQAssemblies).
+    $pdfPig = Join-Path $stage 'Supervertaler-PdfPig'
+    if (Test-Path -LiteralPath $pdfPig) {
+        $pdfPigTarget = Join-Path $addins 'Supervertaler-PdfPig'
+        New-Item -ItemType Directory -Force -Path $pdfPigTarget | Out-Null
+        foreach ($f in Get-ChildItem -LiteralPath $pdfPig -Filter '*.dll') {
+            Deploy $f.FullName (Join-Path $pdfPigTarget $f.Name)
+        }
+    }
+
     # The Claude Desktop extension, which the editor's Connect AI assistant
     # button hands to Claude. The installer puts it here; a developer deploy has
     # to as well, or that button reports the file missing on the one machine

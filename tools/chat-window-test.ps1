@@ -24,18 +24,47 @@ if ($env:SV_CHAT_TEST_EXE) { $EditorExe = $env:SV_CHAT_TEST_EXE }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
-$script:probed = @{}
-[AppDomain]::CurrentDomain.add_AssemblyResolve([System.ResolveEventHandler] {
-    param($s, $e)
-    $name = ($e.Name -split ',')[0]
-    if ($script:probed.ContainsKey($name)) { return $null }
-    $script:probed[$name] = $true
-    foreach ($dir in @((Split-Path $EditorExe), $MemoQPath, "$MemoQPath\Addins")) {
-        $c = Join-Path $dir "$name.dll"
-        if (Test-Path $c) { try { return [Reflection.Assembly]::LoadFrom($c) } catch { return $null } }
+# The assembly resolver is C#, not a PowerShell script block: PdfPig is loaded on
+# the thread that reads attached files, and a script block run on any thread but
+# this one ends the process with a StackOverflowException.
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+public static class TestResolver
+{
+    private static string[] _dirs;
+    private static readonly Dictionary<string, Assembly> _found = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> _busy = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    public static void Install(string[] dirs)
+    {
+        _dirs = dirs;
+        AppDomain.CurrentDomain.AssemblyResolve += (s, e) =>
+        {
+            var name = new AssemblyName(e.Name).Name;
+            lock (_found)
+            {
+                Assembly a;
+                if (_found.TryGetValue(name, out a)) return a;
+                if (!_busy.Add(name)) return null;
+                try
+                {
+                    foreach (var d in _dirs)
+                    {
+                        var c = Path.Combine(d, name + ".dll");
+                        if (File.Exists(c)) { try { a = Assembly.LoadFrom(c); } catch { a = null; } break; }
+                    }
+                }
+                finally { _busy.Remove(name); }
+                _found[name] = a;
+                return a;
+            }
+        };
     }
-    return $null
-})
+}
+'@
+[TestResolver]::Install([string[]]@((Split-Path $EditorExe), $MemoQPath, "$MemoQPath\Addins", (Join-Path (Split-Path $EditorExe) 'Supervertaler-PdfPig')))
 
 $fails = 0
 
@@ -300,6 +329,7 @@ function AddFiles([string[]]$files) {
 function ClearPending {
     $pt.GetField('_pendingDocs', $Inst).GetValue($chatPanel).Clear()
     $pt.GetField('_pending', $Inst).GetValue($chatPanel).Clear()
+    $pt.GetField('_pdf', $Inst).GetValue($chatPanel).Clear()
     $pt.GetMethod('RefreshStrip', $Inst).Invoke($chatPanel, @()) | Out-Null
 }
 
@@ -519,6 +549,131 @@ Check ($fake.Count -eq $before -and (Status) -match 'Click Send again') "big doc
 Call 'SendTyped'
 Pump { -not (Busy) } 30
 Check ($fake.Count -eq $before + 1) "the second click sends"
+
+Handles '# 10b. PDF: as PDF or as text'
+# 10b. PDF: "Send as PDF" or "Send as text only" (PdfPig), a scanned PDF, the
+#      cost estimate, a model that cannot read PDFs, documents leaving a long chat.
+
+# A real PDF: one page per string, an empty string is a page with no text (a scan).
+function MakePdf([string]$path, [string[]]$pages) {
+    $objs = New-Object 'System.Collections.Generic.List[string]'
+    $objs.Add('<< /Type /Catalog /Pages 2 0 R >>')
+    $kids = (0..($pages.Count - 1) | ForEach-Object { "$(4 + 2 * $_) 0 R" }) -join ' '
+    $objs.Add("<< /Type /Pages /Kids [$kids] /Count $($pages.Count) >>")
+    $objs.Add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
+    for ($i = 0; $i -lt $pages.Count; $i++) {
+        $objs.Add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents $(5 + 2 * $i) 0 R >>")
+        $stream = if ($pages[$i]) { "BT /F1 12 Tf 72 720 Td ($($pages[$i])) Tj ET" } else { '0 0 m 300 300 l S' }
+        $objs.Add("<< /Length $($stream.Length) >>`nstream`n$stream`nendstream")
+    }
+    $sb = New-Object Text.StringBuilder
+    [void]$sb.Append("%PDF-1.4`n")
+    $offsets = @()
+    for ($i = 0; $i -lt $objs.Count; $i++) {
+        $offsets += $sb.Length
+        [void]$sb.Append("$($i + 1) 0 obj`n$($objs[$i])`nendobj`n")
+    }
+    $xref = $sb.Length
+    [void]$sb.Append("xref`n0 $($objs.Count + 1)`n0000000000 65535 f `n")
+    foreach ($o in $offsets) { [void]$sb.Append(('{0:D10} 00000 n ' -f $o) + "`n") }
+    [void]$sb.Append("trailer`n<< /Size $($objs.Count + 1) /Root 1 0 R >>`nstartxref`n$xref`n%%EOF")
+    [IO.File]::WriteAllText($path, $sb.ToString(), [Text.Encoding]::ASCII)
+}
+function PdfChoices { $pt.GetField('_pdf', $Inst).GetValue($chatPanel) }
+function ChoiceFor($name) { $d = @(PendingDocs) | Where-Object { $_.FileName -eq $name }; (PdfChoices)[$d] }
+function ChipText($name) {
+    $chip = @((F '_attachStrip').Controls) | Where-Object { ($_.Controls | ForEach-Object Text) -join ' ' -match [regex]::Escape($name) }
+    (@($chip.Controls) | Where-Object { $_.Name -eq 'pdfMode' }).Text
+}
+function SetMode($choice, $asText) { $pt.GetMethod('SetPdfMode', $Inst).Invoke($chatPanel, [object[]]@($choice.psobject.BaseObject, $asText)) | Out-Null }
+function UseModel($provider, $model) {
+    $pt.GetMethod('SelectModel', $Inst).Invoke($chatPanel, [object[]]@($provider, $model)) | Out-Null
+    $pt.GetMethod('RefreshStrip', $Inst).Invoke($chatPanel, @()) | Out-Null
+}
+
+Call 'NewChat'
+ClearPending
+$textPdf = Join-Path $work 'report.pdf'
+MakePdf $textPdf @('Page one says the bolt is M8.', 'Page two says the nut is hexagonal.', 'Page three lists torque values.')
+$scanPdf = Join-Path $work 'scan.pdf'
+MakePdf $scanPdf @('', '')
+$halfPdf = Join-Path $work 'half.pdf'
+MakePdf $halfPdf @('Only this page has words on it.', '')
+
+# PdfPig is found in the editor's own subfolder, never beside the exe.
+$exeDir = Split-Path $EditorExe
+Check (@(Get-ChildItem -LiteralPath $exeDir -Filter '*.dll').Count -eq 0 -and (Test-Path (Join-Path $exeDir 'Supervertaler-PdfPig\UglyToad.PdfPig.dll'))) "no DLL beside the editor (memoQ would load it); PdfPig is in Supervertaler-PdfPig"
+$pick = $editor.GetType('Supervertaler.PromptEditor.MemoQAssemblies').GetMethod('Pick', $Static)
+Check ($pick.Invoke($null, @('UglyToad.PdfPig')) -like '*\Supervertaler-PdfPig\UglyToad.PdfPig.dll') "the editor's resolver finds PdfPig in its subfolder"
+
+AddFiles @($textPdf, $scanPdf, $halfPdf)
+$c = ChoiceFor 'report.pdf'
+Check ($c.HasText -and $c.Text -match '\[Page 1\]' -and $c.Text -match 'bolt is M8' -and $c.Text -match '\[Page 3\]' -and $c.Pages -eq 3) "PdfPig reads the text of a 3-page PDF, page by page"
+Check ((@(PendingDocs) | Where-Object { $_.FileName -eq 'report.pdf' }).Pages -eq 3) "and its page count"
+$s = ChoiceFor 'scan.pdf'
+Check (-not $s.HasText -and $s.Remark -match 'scanned') "a PDF with no text is called a scan: $($s.Remark)"
+$h = ChoiceFor 'half.pdf'
+Check ($h.HasText -and $h.Remark -match '1 of 2 pages have no text') "a PDF with some pages scanned says how many: $($h.Remark)"
+
+# A model that reads PDFs: "as PDF" by default, the choice on the chip, the estimate.
+UseModel 'Anthropic' 'claude-sonnet-5-5'
+Check ((ChipText 'report.pdf') -eq 'as PDF ▾' -and (ChipText 'scan.pdf') -eq 'as PDF (no text)') "Claude: PDFs go as PDF by default; the scan says it has no text ($(ChipText 'scan.pdf'))"
+$reportDoc = (@(PendingDocs) | Where-Object { $_.FileName -eq 'report.pdf' }).psobject.BaseObject
+$tip = $pt.GetMethod('PdfTip', $Inst).Invoke($chatPanel, [object[]]@($reportDoc, $c.psobject.BaseObject))
+Check ($tip -match 'As PDF: about 6,750 tokens, roughly \$' -and $tip -match 'As text only: about \d+ tokens') "the chip says what each way costs: $($tip -replace "`r?`n", ' / ')"
+SetMode $c $true
+Check ((ChipText 'report.pdf') -eq 'as text only ▾') "Send as text only is chosen on the chip"
+$prepared = $pt.GetMethod('PreparedDocuments', $Inst).Invoke($chatPanel, @())
+$pr = $prepared | Where-Object { $_.FileName -eq 'report.pdf' }
+Check ($pr.Data -eq $null -and $pr.ExtractedText -match 'bolt is M8' -and $pr.Pages -eq 3) "as text only, the PDF goes as its text, not the file"
+Check ((@($prepared | Where-Object { $_.FileName -eq 'scan.pdf' })[0].Data) -ne $null) "the scan still goes as the file"
+SetMode $c $false
+Check ((ChipText 'report.pdf') -eq 'as PDF ▾') "and back to Send as PDF"
+
+# A big PDF: the estimate first, nothing sent until the second click; as text it is small.
+ClearPending
+$bigPdf = Join-Path $work 'manual.pdf'
+MakePdf $bigPdf (1..30 | ForEach-Object { "Manual page $_ about bolts and nuts." })
+AddFiles @($bigPdf)
+$warn = $pt.GetMethod('AttachmentSizeWarning', $Inst).Invoke($chatPanel, @())
+Check ($warn -match 'about 67,500 tokens, roughly \$' -and $warn -match 'this question and the next 2') "30 pages as PDF for Claude: the cost is said first: $warn"
+SetMode (ChoiceFor 'manual.pdf') $true
+Check ($null -eq $pt.GetMethod('AttachmentSizeWarning', $Inst).Invoke($chatPanel, @())) "the same PDF as text only is small: no warning"
+UseModel 'Google' 'gemini-3-pro'
+SetMode (ChoiceFor 'manual.pdf') $false
+Check ($null -eq $pt.GetMethod('AttachmentSizeWarning', $Inst).Invoke($chatPanel, @())) "for Gemini (258 tokens a page) 30 pages as PDF are no warning either"
+ClearPending
+
+# A model that cannot read PDFs (the test's own server): text goes as text, a scan cannot go.
+UseModel 'OpenAI-compatible' 'fake-model'
+AddFiles @($textPdf, $scanPdf)
+Check ((ChipText 'report.pdf') -eq 'as text only ▾' -and (ChipText 'scan.pdf') -eq 'cannot be sent') "this model: the PDF goes as text only, the scan cannot be sent"
+Check ((Status) -match 'scan.pdf cannot go to OpenAI-compatible' -and (Status) -match 'no text') "and says why: $(Status)"
+$before = $fake.Count
+(F '_input').Text = 'Is the bolt size right?'
+Call 'SendTyped'
+Pump { $false } 0.5
+Check ($fake.Count -eq $before -and (@(PendingDocs)).Count -eq 2) "with the scan waiting nothing is sent, nothing is lost"
+$scanDoc = @(PendingDocs) | Where-Object { $_.FileName -eq 'scan.pdf' }
+$scanDoc = $scanDoc.psobject.BaseObject
+[void]$pt.GetField('_pendingDocs', $Inst).GetValue($chatPanel).Remove($scanDoc); [void]$pt.GetField('_pdf', $Inst).GetValue($chatPanel).Remove($scanDoc)
+$pt.GetMethod('RefreshStrip', $Inst).Invoke($chatPanel, @()) | Out-Null
+SendText 'Is the bolt size right?'
+$user = (LastRequest | ConvertFrom-Json).messages[-1].content
+Check ($fake.Count -eq $before + 1 -and $user -match '--- Attached document: report.pdf ---' -and $user -match '\[Page 2\]' -and $user -match 'nut is hexagonal') "sent: the PDF's text, page by page, ahead of the question"
+$cdir = F '_currentDir'
+$saved = (Lines $cdir)[0] | ConvertFrom-Json
+Check ($saved.documents[0].extractedText -match 'bolt is M8' -and -not $saved.documents[0].storedFile -and -not (Test-Path (Join-Path $cdir 'files'))) "saved as text, no PDF file kept"
+
+# A long chat: the document goes with its question and the next two, then a note.
+SendText 'Second question'
+SendText 'Third question'
+Check ((LastRequest) -match 'nut is hexagonal') "the third question still carries the PDF's text"
+SendText 'Fourth question'
+$req = LastRequest
+Check ($req -notmatch 'nut is hexagonal' -and $req -match 'the user attached report.pdf \(3 pages\)' -and $req -match 'no longer sent') "the fourth goes without it, with a note in its place"
+Check ((Lines $cdir)[0] -match 'nut is hexagonal') "the saved chat still has it"
+UseModel 'OpenAI-compatible' 'fake-model'
 
 # 11. Text size: A-/A+, Ctrl+plus/minus/0, limits, remembered, messages grow to fit.
 function TextSize { $pt.GetProperty('TextSize', $Inst).GetValue($chatPanel) }

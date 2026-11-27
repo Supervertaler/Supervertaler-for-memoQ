@@ -35,7 +35,7 @@ namespace Supervertaler.PromptEditor
     /// are drawn (older ones on request), only the last <see cref="WindowSize"/>
     /// are sent, and the list reads <see cref="ListPage"/> conversations at a time.</para>
     /// </summary>
-    internal sealed class ChatPanel : UserControl
+    internal sealed partial class ChatPanel : UserControl
     {
         /// <summary>Messages sent with each question, as in the Trados chat (10–13 there).</summary>
         internal const int WindowSize = 12;
@@ -522,6 +522,7 @@ namespace Supervertaler.PromptEditor
 
         private void OnProviderChanged()
         {
+            if (_pdf.Count > 0) { _sizeWarned = false; RefreshStrip(); }
             SelectModel(CurrentProvider, null);
             SaveModelChoice();
         }
@@ -529,6 +530,7 @@ namespace Supervertaler.PromptEditor
         /// <summary>The model belongs to the conversation: a chat reopened later talks to the same one.</summary>
         private void SaveModelChoice()
         {
+            if (_pdf.Count > 0) { _sizeWarned = false; RefreshStrip(); }
             if (_currentDir == null) return;
             try
             {
@@ -728,8 +730,7 @@ namespace Supervertaler.PromptEditor
             if (_adding) { Status("Still reading the attached files…"); return; }
             if (!CanSend(out var problem)) { Status(problem, problem: true); return; }
 
-            // Big attachments are sent again with every follow-up while they are in the
-            // last 12 messages: say so once, and send on the second click.
+            // Big attachments: say what they cost once, and send on the second click.
             var size = AttachmentSizeWarning();
             if (size != null && !_sizeWarned)
             {
@@ -745,7 +746,7 @@ namespace Supervertaler.PromptEditor
                 Role = ChatRole.User,
                 Content = content,
                 Images = _pending.Count > 0 ? _pending.ToList() : null,
-                Documents = _pendingDocs.Count > 0 ? _pendingDocs.ToList() : null,
+                Documents = _pendingDocs.Count > 0 ? PreparedDocuments() : null,
                 Timestamp = DateTime.Now
             };
             var title = text.Length > 0 ? ChatStore.TitleFrom(text)
@@ -831,6 +832,7 @@ namespace Supervertaler.PromptEditor
                     if (doc.StoredFile != null) doc.Data = null;
             _pending.Clear();
             _pendingDocs.Clear();
+            _pdf.Clear();
             RefreshStrip();
 
             _input.Clear();
@@ -848,21 +850,6 @@ namespace Supervertaler.PromptEditor
             if (_pending.Count > 0) parts.Add(_pending.Count == 1 ? "image" : _pending.Count + " images");
             if (_pendingDocs.Count > 0) parts.Add(_pendingDocs.Count == 1 ? "document" : _pendingDocs.Count + " documents");
             return "[" + string.Join(", ", parts) + "]";
-        }
-
-        /// <summary>A warning for attachments big enough to cost real money per question, or null.</summary>
-        private string AttachmentSizeWarning()
-        {
-            var pages = _pendingDocs.Sum(d => d.Pages);
-            var chars = _pendingDocs.Sum(d => (long)(d.ExtractedText?.Length ?? 0));
-            if (pages > LargePdfPages)
-                return "The PDFs have " + pages + " pages; each question while they are in the conversation sends them again"
-                     + " (roughly " + (pages * 2000).ToString("N0", CultureInfo.CurrentCulture) + " tokens each time).";
-            if (chars > LargeTextChars)
-                return "The documents hold about " + (chars / 6).ToString("N0", CultureInfo.CurrentCulture) + " words; each question"
-                     + " while they are in the conversation sends them again (roughly "
-                     + (chars / 4).ToString("N0", CultureInfo.CurrentCulture) + " tokens each time).";
-            return null;
         }
 
         private void Retry()
@@ -892,11 +879,8 @@ namespace Supervertaler.PromptEditor
                 problem = "No API key for " + CurrentProvider + ". Enter one in the prompt editor under Settings > Translation settings.";
                 return false;
             }
-            if (_pendingDocs.Any(d => d.Data != null) && !ProviderReadsPdf(CurrentProvider))
-            {
-                problem = CurrentProvider + " models cannot read PDFs here. Choose Anthropic, OpenAI or Google above, or remove the PDF.";
-                return false;
-            }
+            problem = UnsendablePdfProblem();
+            if (problem != null) return false;
             return true;
         }
 
@@ -924,7 +908,10 @@ namespace Supervertaler.PromptEditor
             var model = CurrentModel;
             var key = ApiKeys.Resolve(provider, null).Key;
             var endpoint = (SharedSettings.EndpointOr("") ?? "").Trim();
-            var window = Window(_messages);
+            // A document goes with its question and the next two, then a note
+            // stands in for it (ChatAttachmentCost): a long chat does not pay for
+            // a 100-page PDF with every question.
+            var window = ChatAttachmentCost.RetireOldDocuments(Window(_messages));
 
             var token = cts.Token;
             var systemPrompt = ChatContextPrompt.Build(SystemPrompt, context, options, out var stableLength);
@@ -1221,6 +1208,8 @@ namespace Supervertaler.PromptEditor
         {
             public ImageAttachment Image;
             public DocumentAttachment Document;
+            /// <summary>For a PDF: its text, read by PdfPig, for "Send as text only".</summary>
+            public PdfChoice Pdf;
             public string Problem;
             public bool NotSupported;
         }
@@ -1288,12 +1277,13 @@ namespace Supervertaler.PromptEditor
                         continue;
                     }
                     _pendingDocs.Add(r.Document);
+                    if (r.Pdf != null) _pdf[r.Document] = r.Pdf;
                 }
             }
             if (unsupported > 0)
                 problems.Add(unsupported == 1 ? "One file is of a kind that cannot be attached." : unsupported + " files are of a kind that cannot be attached.");
-            if (_pendingDocs.Any(d => d.Data != null) && !ProviderReadsPdf(CurrentProvider))
-                problems.Add(CurrentProvider + " models cannot read PDFs here; choose Anthropic, OpenAI or Google above before sending.");
+            var unsendable = UnsendablePdfProblem();
+            if (unsendable != null) problems.Add(unsendable);
 
             _sizeWarned = false;
             RefreshStrip();
@@ -1324,13 +1314,15 @@ namespace Supervertaler.PromptEditor
                         return new Read { Problem = name + " is larger than " + (MaxPdfBytesPerMessage / (1024 * 1024)) + " MB." };
                     var bytes = File.ReadAllBytes(path);
                     if (!ChatDocumentText.LooksLikePdf(bytes)) return new Read { Problem = name + " is not a PDF file." };
+                    var pdf = PdfChoice.Read(bytes);
                     return new Read
                     {
                         Document = new DocumentAttachment
                         {
                             FileName = name, Data = bytes, MimeType = "application/pdf",
-                            FileSize = bytes.Length, Pages = ChatDocumentText.CountPdfPages(bytes)
-                        }
+                            FileSize = bytes.Length, Pages = pdf.Pages > 0 ? pdf.Pages : ChatDocumentText.CountPdfPages(bytes)
+                        },
+                        Pdf = pdf
                     };
                 }
 
@@ -1421,10 +1413,14 @@ namespace Supervertaler.PromptEditor
                 var chip = new Panel { Width = 190, Height = 74, Margin = new Padding(0, 0, 6, 0), BackColor = SystemColors.Window };
                 var title = new Label { Text = "📄 " + doc.FileName, AutoEllipsis = true, Bounds = new Rectangle(4, 6, 182, 20) };
                 var detail = new Label { Text = DocumentDetail(doc), ForeColor = SystemColors.GrayText, Bounds = new Rectangle(4, 28, 182, 20) };
-                var remove = new LinkLabel { Text = "✕ remove", AutoSize = true, Location = new Point(4, 52), LinkColor = SystemColors.HotTrack };
                 var captured = doc;
-                remove.LinkClicked += (s, e) => { _pendingDocs.Remove(captured); _sizeWarned = false; RefreshStrip(); Status(_pending.Count + _pendingDocs.Count > 0 ? PendingLine() : Hint); };
-                _tips.SetToolTip(title, doc.FileName);
+                var isPdf = _pdf.TryGetValue(doc, out var choice);
+                var remove = new LinkLabel { Text = isPdf ? "✕" : "✕ remove", AutoSize = true, LinkColor = SystemColors.HotTrack };
+                remove.Location = new Point(isPdf ? 168 : 4, 52);
+                remove.LinkClicked += (s, e) => { _pendingDocs.Remove(captured); _pdf.Remove(captured); _sizeWarned = false; RefreshStrip(); Status(_pending.Count + _pendingDocs.Count > 0 ? PendingLine() : Hint); };
+                _tips.SetToolTip(remove, "Remove " + doc.FileName);
+                _tips.SetToolTip(title, isPdf ? doc.FileName + Environment.NewLine + PdfTip(doc, choice) : doc.FileName);
+                if (isPdf) chip.Controls.Add(PdfModeLink(doc, choice));
                 chip.Controls.Add(title);
                 chip.Controls.Add(detail);
                 chip.Controls.Add(remove);

@@ -103,6 +103,7 @@ FinishedLabel=Supervertaler is installed, but memoQ does not use it yet.%n%nStar
 Source: "{#SrcRoot}\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll";               DestDir: "{code:SlotAddins|{#Slot}}"; Check: HasSlot({#Slot}); Flags: ignoreversion
 Source: "{#SrcRoot}\Supervertaler.MemoQ.Terms\bin\Release\Supervertaler.MemoQ.Terms.dll";   DestDir: "{code:SlotAddins|{#Slot}}"; Check: HasSlot({#Slot}); Flags: ignoreversion
 Source: "{#SrcRoot}\Supervertaler.PromptEditor\bin\Release\Supervertaler.PromptEditor.exe"; DestDir: "{code:SlotAddins|{#Slot}}"; Check: HasSlot({#Slot}); Flags: ignoreversion
+Source: "{#SrcRoot}\Supervertaler.PromptEditor\bin\Release\Supervertaler-PdfPig\*.dll";      DestDir: "{code:SlotAddins|{#Slot}}\Supervertaler-PdfPig"; Check: HasSlot({#Slot}); Flags: ignoreversion
 Source: "..\dist\Supervertaler-for-memoQ-MCP-Server.mcpb";                                 DestDir: "{code:SlotAddins|{#Slot}}"; Check: HasSlot({#Slot}); Flags: ignoreversion
 Source: "{#SqliteDir}\Microsoft.Data.Sqlite.dll";               DestDir: "{code:SlotAddins|{#Slot}}"; Check: SlotNeedsSqlite({#Slot}); Flags: ignoreversion
 Source: "{#SqliteDir}\SQLitePCLRaw.core.dll";                   DestDir: "{code:SlotAddins|{#Slot}}"; Check: SlotNeedsSqlite({#Slot}); Flags: ignoreversion
@@ -115,6 +116,10 @@ Source: "{#SqliteDir}\e_sqlite3.dll"; DestDir: "{code:SlotAddins|{#Slot}}\runtim
 ; What each slot carries, and why:
 ;
 ; - The add-in, the terminology add-in and the editor.
+; - The editor's PDF text reader (PdfPig, Apache-2.0) and its helpers, in a
+;   Supervertaler-PdfPig SUBFOLDER: memoQ loads every .dll directly in Addins as
+;   an assembly at start-up, never one in a subfolder. The editor finds them
+;   there itself (MemoQAssemblies); memoQ never loads them.
 ; - The Claude Desktop extension, beside the editor because that is where the
 ;   editor looks for it - the Connect AI assistant dialog opens it for the user
 ;   rather than sending them to a download page. memoQ ignores it: it scans this
