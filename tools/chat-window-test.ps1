@@ -682,15 +682,62 @@ Check ($fake.Count -eq $before + 1 -and $user -match '--- Attached document: rep
 $cdir = F '_currentDir'
 $saved = (Lines $cdir)[0] | ConvertFrom-Json
 Check ($saved.documents[0].extractedText -match 'bolt is M8' -and -not $saved.documents[0].storedFile -and -not (Test-Path (Join-Path $cdir 'files'))) "saved as text, no PDF file kept"
+# 211: the sent message says how the PDF went; a line above the box says it is still sent.
+function DocLabels { @((Blocks 'MessageBlock') | ForEach-Object { $_.Controls } | Where-Object { $_ -is [Windows.Forms.FlowLayoutPanel] } | ForEach-Object { $_.Controls } | ForEach-Object Text) }
+function StillLine { $l = F '_stillSent'; if ($l.Visible) { $l.Text } else { $null } }
+Check (@(DocLabels | Where-Object { $_ -match 'report\.pdf .*, as text\)$' }).Count -eq 1) "the sent message says the PDF went as text: $((DocLabels) -join ' | ')"
+Check ((StillLine) -eq 'Still sent with your next questions: report.pdf as text (2 more)') "above the box: $(StillLine)"
 
 # A long chat: the document goes with its question and the next two, then a note.
 SendText 'Second question'
+Check ((StillLine) -eq 'Still sent with your next questions: report.pdf as text (1 more)') "it counts down: $(StillLine)"
 SendText 'Third question'
+Check ($null -eq (StillLine)) "after the third question it goes"
 Check ((LastRequest) -match 'nut is hexagonal') "the third question still carries the PDF's text"
 SendText 'Fourth question'
 $req = LastRequest
 Check ($req -notmatch 'nut is hexagonal' -and $req -match 'the user attached report.pdf \(3 pages\)' -and $req -match 'no longer sent') "the fourth goes without it, with a note in its place"
 Check ((Lines $cdir)[0] -match 'nut is hexagonal') "the saved chat still has it"
+
+# 10c. 211: the same file attached twice goes once; a failed send loses neither copy;
+#      New chat clears the line; a long chat with many documents.
+Call 'NewChat'
+ClearPending
+AddFiles @($textPdf)
+SendText 'First look at this'
+AddFiles @($textPdf)
+SendText 'And again'
+$req = LastRequest
+Check ((Count $req '--- Attached document: report.pdf ---') -eq 1 -and $req -match 'here too; a newer copy') "attached twice: sent once, the older copy gets a note"
+Check ((StillLine) -eq 'Still sent with your next questions: report.pdf as text (2 more)') "and listed once, with the newest copy's count: $(StillLine)"
+AddFiles @($textPdf)
+(F '_input').Text = 'PLEASE_FAIL with a third copy'
+Call 'SendTyped'
+Pump { -not (Busy) } 150
+# Its own variable: section 11 reopens $cdir, and this chat's PLEASE_FAIL would fail every later request in it.
+$dupDir = F '_currentDir'
+Check (@(Lines $dupDir | Where-Object { $_ -match 'report.pdf' }).Count -eq 3) "the send failed: all three copies are still in the saved chat"
+SendText 'After the failure'
+$req = LastRequest
+Check ((Count $req '--- Attached document: report.pdf ---') -eq 1 -and $req -match 'nut is hexagonal') "the next question sends the newest copy, once"
+Call 'NewChat'
+Check ($null -eq (StillLine)) "New chat clears the line"
+# 10,000 messages with five documents on every question: the line reads only the end.
+$dm = $editor.GetType('Supervertaler.Core.Models.DocumentAttachment')
+$big = [Activator]::CreateInstance(([Collections.Generic.List`1]).MakeGenericType($cm))
+for ($n = 0; $n -lt 5000; $n++) {
+    $q = [Activator]::CreateInstance($cm); $q.Role = 'User'; $q.Content = "q$n"
+    $docs = [Activator]::CreateInstance(([Collections.Generic.List`1]).MakeGenericType($dm))
+    for ($k = 0; $k -lt 5; $k++) { $d = [Activator]::CreateInstance($dm); $d.FileName = "f$n-$k.docx"; $d.ExtractedText = 'x'; $d.FileSize = $k; $docs.Add($d) }
+    $q.Documents = $docs; $big.Add($q)
+    $a = [Activator]::CreateInstance($cm); $a.Role = 'Assistant'; $a.Content = "a$n"; $big.Add($a)
+}
+$pt.GetField('_messages', $Inst).SetValue($chatPanel, $big)
+$sw = [Diagnostics.Stopwatch]::StartNew()
+for ($n = 0; $n -lt 500; $n++) { Call 'ShowStillSent' }
+$sw.Stop()
+Check ((StillLine) -match 'f4999-4.docx \(2 more\)' -and (StillLine) -match 'f4998-0.docx \(1 more\)' -and $sw.ElapsedMilliseconds -lt 3000) "10,000 messages, 25,000 documents: 500 updates of the line took $($sw.ElapsedMilliseconds) ms"
+Call 'NewChat'
 UseModel 'OpenAI-compatible' 'fake-model'
 
 # 11. Text size: A-/A+, Ctrl+plus/minus/0, limits, remembered, messages grow to fit.

@@ -75,6 +75,8 @@ namespace Supervertaler.PromptEditor
         private readonly CheckBox _ctxSuperMemory = new CheckBox();
         private readonly CheckBox _ctxDocument = new CheckBox();
         private readonly Label _contextLine = new Label();
+        /// <summary>Above the box: the documents the next questions still send (211).</summary>
+        private readonly Label _stillSent = new Label();
         private bool _fillingContext;
 
         /// <summary>Text size in percent (remembered in shared.txt); what the A−/A+ buttons and Ctrl+wheel change.</summary>
@@ -264,11 +266,18 @@ namespace Supervertaler.PromptEditor
             _flow.ZoomWheel = notches => ChangeTextSize(notches * TextSizeStep);
             right.Controls.Add(_flow, 0, 2);
 
-            var inputRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, AutoSize = true, Padding = new Padding(6, 4, 6, 0), BackColor = Ui.Chrome };
+            var inputRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 3, AutoSize = true, Padding = new Padding(6, 4, 6, 0), BackColor = Ui.Chrome };
             inputRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             inputRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             inputRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             inputRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            inputRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            _stillSent.AutoSize = true;
+            _stillSent.Dock = DockStyle.Fill;
+            _stillSent.Visible = false;
+            _stillSent.ForeColor = SystemColors.GrayText;
+            _stillSent.Margin = new Padding(0, 0, 0, 4);
+            _stillSent.BackColor = Ui.Chrome;
             _attachStrip.AutoSize = true;
             _attachStrip.WrapContents = true;
             _attachStrip.Dock = DockStyle.Fill;
@@ -300,10 +309,12 @@ namespace Supervertaler.PromptEditor
             var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Margin = Padding.Empty, BackColor = Ui.Chrome };
             buttons.Controls.Add(_send);
             buttons.Controls.Add(_attach);
-            inputRow.Controls.Add(_attachStrip, 0, 0);
+            inputRow.Controls.Add(_stillSent, 0, 0);
+            inputRow.SetColumnSpan(_stillSent, 2);
+            inputRow.Controls.Add(_attachStrip, 0, 1);
             inputRow.SetColumnSpan(_attachStrip, 2);
-            inputRow.Controls.Add(_input, 0, 1);
-            inputRow.Controls.Add(buttons, 1, 1);
+            inputRow.Controls.Add(_input, 0, 2);
+            inputRow.Controls.Add(buttons, 1, 2);
             right.Controls.Add(BuildContextRow(), 0, 3);
             right.Controls.Add(inputRow, 0, 4);
 
@@ -633,6 +644,7 @@ namespace Supervertaler.PromptEditor
             try { _list.ClearSelected(); } finally { _fillingList = false; }
             SelectModel(SharedSettings.ProviderOr(LlmProviders.Anthropic), SharedSettings.ModelOr(""));
             ShowEmpty();
+            ShowStillSent();
             _input.Focus();
         }
 
@@ -648,6 +660,7 @@ namespace Supervertaler.PromptEditor
             }
             _currentDir = dir;
             _messages = loaded;
+            ShowStillSent();
             var info = ChatStore.ReadInfo(dir);
             SelectModel(info.Provider ?? SharedSettings.ProviderOr(LlmProviders.Anthropic), info.Model ?? SharedSettings.ModelOr(""));
             ShowMessages();
@@ -843,6 +856,7 @@ namespace Supervertaler.PromptEditor
             if (_messages.Count == 0) ClearBlocks();
             RemoveTransientBlocks();
             _messages.Add(question);
+            ShowStillSent();
             AddBlock(new MessageBlock(question, this));
             ScrollToEnd();
             return true;
@@ -1383,6 +1397,21 @@ namespace Supervertaler.PromptEditor
             return string.Join(" and ", parts) + " will go with your next message.";
         }
 
+        /// <summary>
+        /// Name the documents the next questions still send, each with how many
+        /// more questions it goes with (211): the chip leaves the strip on Send,
+        /// but its document goes with the next two questions too. Read from the
+        /// window as it is sent, where a question left unanswered is joined to
+        /// the next one, so the count matches what goes.
+        /// </summary>
+        internal void ShowStillSent()
+        {
+            var line = ChatAttachmentCost.StillSentLine(ChatAttachmentCost.StillSent(Window(_messages)));
+            _stillSent.Text = line ?? "";
+            _stillSent.Visible = line != null;
+            _tips.SetToolTip(_stillSent, line == null ? null : line + Environment.NewLine + Environment.NewLine + ChatAttachmentCost.StillSentExplained);
+        }
+
         /// <summary>What a document chip says under its name.</summary>
         internal static string DocumentDetail(DocumentAttachment d)
         {
@@ -1612,7 +1641,10 @@ namespace Supervertaler.PromptEditor
                     var dir = owner._currentDir;
                     foreach (var d in m.Documents)
                     {
-                        var label = "📄 " + d.FileName + "  (" + DocumentDetail(d) + ")";
+                        // A PDF says how it went, as PDF or as text (211); worked out from
+                        // the document itself, so chats saved before say it too.
+                        var how = ChatAttachmentCost.SentAs(d);
+                        var label = "📄 " + d.FileName + "  (" + DocumentDetail(d) + (how != null ? ", " + how : "") + ")";
                         var file = d.StoredFile != null && dir != null ? Path.Combine(dir, ChatStore.FilesFolder, d.StoredFile) : null;
                         if (file != null && File.Exists(file))
                         {
