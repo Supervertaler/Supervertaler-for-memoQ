@@ -1635,7 +1635,6 @@ namespace Supervertaler.PromptEditor
                     if (_text.Height != h) { _text.Height = h; LayoutBlock(); }
                 };
                 Controls.Add(_text);
-                SetZoom(owner.Zoom);
 
                 _links = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = BackColor, Margin = Padding.Empty };
                 var raw = m.Content ?? "";
@@ -1643,6 +1642,11 @@ namespace Supervertaler.PromptEditor
                 if (!mine)
                     AddLink(_links, "Copy as plain text", () => owner.CopyToClipboard(ChatMarkdown.StripMarkdown(raw), "The reply (plain text)"));
                 Controls.Add(_links);
+
+                // Last: at any size but 100% this resizes the text at once, and the
+                // layout that follows needs every part above (27 Nov: a reply at 120%
+                // crashed here when it came before the links).
+                SetZoom(owner.Zoom);
             }
 
             /// <summary>Draws the text at this zoom and lets the message grow or shrink to fit it.</summary>
@@ -1663,6 +1667,7 @@ namespace Supervertaler.PromptEditor
 
             private void LayoutBlock()
             {
+                if (_links == null) return; // still being built
                 var y = _who.Bottom + 2;
                 if (_pics != null)
                 {

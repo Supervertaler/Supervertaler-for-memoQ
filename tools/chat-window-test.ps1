@@ -64,6 +64,24 @@ public static class TestResolver
     }
 }
 '@
+# An error in the window is recorded here, never shown: WinForms' own error box
+# would pop up on the user's screen and wait for a click (it did, 27 Nov).
+Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Windows.Forms;
+public static class WindowErrors
+{
+    public static readonly List<string> Seen = new List<string>();
+    public static void Install()
+    {
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (s, e) => { lock (Seen) Seen.Add(e.Exception.ToString()); };
+    }
+}
+'@
+[WindowErrors]::Install()
 [TestResolver]::Install([string[]]@((Split-Path $EditorExe), $MemoQPath, "$MemoQPath\Addins", (Join-Path (Split-Path $EditorExe) 'Supervertaler-PdfPig')))
 
 $fails = 0
@@ -706,6 +724,13 @@ Check ($h200 -gt $h100 * 1.5) "at 200% the messages grow to fit their text ($h10
 Check ([Math]::Abs((F '_input').Font.Size - [Windows.Forms.Control]::DefaultFont.Size) -gt 0 -and (F '_input').Font.Size -gt 15) "the box you type in is larger too ($((F '_input').Font.Size) pt)"
 $saved = $shared.GetProperty('ChatTextSize', $Static).GetValue($null)
 Check ($saved -eq 200) "the size is remembered (shared settings: $saved)"
+# 27 Nov: a reply arriving at any size but 100% crashed the window (its layout ran
+# before the message was built). A question and its reply at 200%:
+$before = (Blocks 'MessageBlock').Count
+SendText 'Asked at 200%'
+$last = (Blocks 'MessageBlock')[-1]
+$linkTexts = @($last.Controls | ForEach-Object { $_; $_.Controls } | ForEach-Object Text) -join ' '
+Check ((Blocks 'MessageBlock').Count -eq $before + 2 -and -not (Busy) -and $last.Height -gt 0 -and $linkTexts -match 'Copy as plain text' -and [WindowErrors]::Seen.Count -eq 0) "a question and its reply at 200% are shown, the reply with its links, no error ($([WindowErrors]::Seen.Count) errors)"
 $again = [Activator]::CreateInstance($pt, $true)
 Check ($pt.GetProperty('TextSize', $Inst).GetValue($again) -eq 200) "a new chat panel opens at the remembered size"
 $again.Dispose()
@@ -991,6 +1016,7 @@ $fake.Stop()
 Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 Check ((Test-Path $realChats) -eq $realChatsBefore) "the real chats folder ($realChats) was not touched"
 
+Check ([WindowErrors]::Seen.Count -eq 0) "no error in the window during the whole test$(if ([WindowErrors]::Seen.Count) { ': ' + ([WindowErrors]::Seen[0] -split "`n")[0] })"
 Write-Host ""
 if ($fails -eq 0) { Write-Host "ALL PASSED" } else { Write-Host "$fails FAILED" }
 exit $fails
