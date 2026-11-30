@@ -1,0 +1,5 @@
+# Shell scripts keep LF on every machine, whatever core.autocrlf says there.
+# Both development laptops run Git for Windows' default (autocrlf=true) and share
+# one working folder through Synology Drive, so a checkout on either could
+# otherwise rewrite build.sh as CRLF - which bash refuses to run.
+*.sh text eol=lf
