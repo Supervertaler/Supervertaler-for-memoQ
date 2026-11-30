@@ -31,6 +31,14 @@
   #define AppVersion "0.0.0"
 #endif
 
+; memoQ's PDF Preview tool, which the live document link loads memoQ's Preview
+; SDK out of (we ship none of it - see CLAUDE.md). The installer offers to fetch
+; it from memoQ's own server. The file name carries the version, so when memoQ
+; publishes a new one this link may stop working; the installer then sends the
+; user to PdfPreviewPage instead. Check both when cutting a release.
+#define PdfPreviewUrl  "https://dl.memoq.com/tools-and-utilities/memoQ-PDF-Preview-9-8-6.exe"
+#define PdfPreviewPage "https://docs.memoq.com/current/en/memoQ-PDF-preview-tool/memoq-pdf-preview-tool.html"
+
 [Setup]
 AppId={{8F3A1C62-5D74-4E28-9B3F-0C7A2E6D5148}
 AppName={#AppName}
@@ -132,6 +140,12 @@ Source: "{#SqliteDir}\e_sqlite3.dll"; DestDir: "{code:SlotAddins|{#Slot}}\runtim
 ; The live document link, in our own folder.
 Source: "{#SrcRoot}\Supervertaler.MemoQ.Preview\bin\Release\Supervertaler.MemoQ.Preview.exe";        DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SrcRoot}\Supervertaler.MemoQ.Preview\bin\Release\Supervertaler.MemoQ.Preview.exe.config"; DestDir: "{app}"; Flags: ignoreversion
+
+[Tasks]
+; Shown only when the PDF Preview tool is missing, and ticked: a new user should
+; get the live document link without having to read about it first. Unticking it
+; installs everything else exactly as before.
+Name: "pdfpreview"; Description: "Also download and install memoQ's free PDF Preview tool (from memoq.com). Supervertaler's live document link, which lets the AI see the document you have open in memoQ, needs it."; Check: not PdfPreviewInstalled
 
 [Icons]
 ; Michael pinned the editor to his Start Menu by hand and wanted customers to
@@ -295,34 +309,113 @@ end;
 
 { The live document link needs memoQ's own PDF Preview tool, because that is
   where the interface it talks to lives - we deliberately ship none of memoQ's
-  code. Said at the end rather than blocking the install: everything else works
-  without it, and a customer who does not use that feature should not be stopped. }
-procedure CurStepChanged(CurStep: TSetupStep);
+  code. So the installer fetches it from memoQ's server instead (the
+  "pdfpreview" task, ticked by default and shown only when it is missing).
+
+  Nothing about it ever blocks the install: everything else works without it,
+  so a failed download or install ends in a message with the link, never in an
+  aborted setup. Searched under both Program Files roots, as PreviewSdk.cs does. }
+var
+  DownloadPage: TDownloadWizardPage;
+  PdfPreviewDownloaded: Boolean;
+
+function PdfPreviewIn(Root: String): Boolean;
 var
   Base: String;
-  Found: Boolean;
   Rec: TFindRec;
 begin
-  if CurStep <> ssPostInstall then Exit;
-
-  Found := False;
-  Base := ExpandConstant('{commonpf}') + '\memoQ';
-
+  Result := False;
+  Base := Root + '\memoQ';
   if FindFirst(Base + '\*Preview*', Rec) then
   begin
     try
       repeat
-        if FileExists(Base + '\' + Rec.Name + '\MemoQ.PreviewInterfaces.dll') then Found := True;
-      until Found or (not FindNext(Rec));
+        if FileExists(Base + '\' + Rec.Name + '\MemoQ.PreviewInterfaces.dll') then Result := True;
+      until Result or (not FindNext(Rec));
     finally
       FindClose(Rec);
     end;
   end;
+end;
 
-  if not Found then
-    MsgBox('Installed.' + #13#10#13#10 +
-           'One optional extra: the live document link, which lets the AI see the document you have ' +
-           'open, needs memoQ''s own PDF Preview tool. It is a free download from memoQ and is not ' +
-           'installed on this computer.' + #13#10#13#10 +
-           'Everything else works without it.', mbInformation, MB_OK);
+function PdfPreviewInstalled(): Boolean;
+begin
+  Result := PdfPreviewIn(ExpandConstant('{commonpf64}')) or PdfPreviewIn(ExpandConstant('{commonpf32}'));
+end;
+
+procedure InitializeWizard();
+begin
+  DownloadPage := CreateDownloadPage('Downloading memoQ PDF Preview',
+    'Fetching memoQ''s free PDF Preview tool from memoq.com, for the live document link.', nil);
+end;
+
+{ Downloaded when the user clicks Install, so a slow or failed download happens
+  before anything is written, with Inno's own progress bar and Abort button. }
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if (CurPageID <> wpReady) or (not WizardIsTaskSelected('pdfpreview')) then Exit;
+
+  PdfPreviewDownloaded := False;
+  DownloadPage.Clear;
+  DownloadPage.Add('{#PdfPreviewUrl}', 'memoQ-PDF-Preview-setup.exe', '');
+  DownloadPage.Show;
+  try
+    try
+      DownloadPage.Download;
+      PdfPreviewDownloaded := True;
+    except
+      if DownloadPage.AbortedByUser then
+        Log('PDF Preview download aborted by the user.')
+      else
+        Log('PDF Preview download failed: ' + GetExceptionMessage);
+    end;
+  finally
+    DownloadPage.Hide;
+  end;
+end;
+
+{ memoQ's tool is itself an Inno Setup installer, so it takes Inno's silent
+  switches. memoQ is already known to be closed (InitializeSetup). }
+procedure InstallPdfPreview();
+var
+  Res: Integer;
+begin
+  WizardForm.StatusLabel.Caption := 'Installing memoQ PDF Preview...';
+  if not Exec(ExpandConstant('{tmp}\memoQ-PDF-Preview-setup.exe'),
+              '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-', '',
+              SW_SHOW, ewWaitUntilTerminated, Res) then
+    Log('PDF Preview installer could not be started: ' + SysErrorMessage(Res))
+  else
+    Log('PDF Preview installer exited with ' + IntToStr(Res));
+end;
+
+procedure OfferPdfPreviewPage(Reason: String);
+var
+  Res: Integer;
+begin
+  if MsgBox('Supervertaler is installed.' + #13#10#13#10 + Reason + #13#10#13#10 +
+            'The live document link, which lets the AI see the document you have open in memoQ, ' +
+            'needs memoQ''s free PDF Preview tool. Everything else works without it.' + #13#10#13#10 +
+            'Open memoQ''s download page for it now? Install it with memoQ closed; there is nothing ' +
+            'to set up afterwards.',
+            mbInformation, MB_YESNO) = IDYES then
+    ShellExec('open', '{#PdfPreviewPage}', '', '', SW_SHOWNORMAL, ewNoWait, Res);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep <> ssPostInstall then Exit;
+  if PdfPreviewInstalled() then Exit;
+
+  if not WizardIsTaskSelected('pdfpreview') then
+    OfferPdfPreviewPage('You chose not to install memoQ''s PDF Preview tool.')
+  else if not PdfPreviewDownloaded then
+    OfferPdfPreviewPage('memoQ''s PDF Preview tool could not be downloaded.')
+  else
+  begin
+    InstallPdfPreview();
+    if not PdfPreviewInstalled() then
+      OfferPdfPreviewPage('memoQ''s PDF Preview tool did not install.');
+  end;
 end;

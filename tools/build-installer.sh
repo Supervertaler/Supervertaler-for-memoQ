@@ -8,9 +8,12 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# A per-user install (winget's default) or a machine-wide one, whichever this
+# computer has: the second laptop has the machine-wide one.
 ISCC="/c/Users/$USERNAME/AppData/Local/Programs/Inno Setup 6/ISCC.exe"
+[[ -x "$ISCC" ]] || ISCC="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
 
-[[ -x "$ISCC" ]] || { echo "ERROR: Inno Setup not found at $ISCC" >&2
+[[ -x "$ISCC" ]] || { echo "ERROR: Inno Setup not found (per-user or Program Files (x86))" >&2
                       echo "       winget install --id JRSoftware.InnoSetup" >&2; exit 1; }
 
 PLUGIN="$ROOT/src/Supervertaler.MemoQ/bin/Release/Supervertaler.MemoQ.dll"

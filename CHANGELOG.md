@@ -6,6 +6,12 @@ matches the Supervertaler for Trados changelog – one bold headline per bullet,
 a ★ on the things a release would be announced for – so the two read alike and
 any release tooling that buckets on these headings works for both.
 
+## [Unreleased]
+
+### Changed
+
+- ★ **The installer now installs memoQ's PDF Preview tool for you.** The live document link, which lets the AI see the document you have open in memoQ, needs memoQ's free PDF Preview tool, and until now the installer only told you it was missing. When it is not on your computer, the installer now offers to download it from memoq.com and install it in the same go, ticked by default. If you untick it or the download fails, the installer offers memoQ's download page at the end. Everything else still works without it.
+
 ## [0.1.33] – 2026-11-26
 
 ### Changed
