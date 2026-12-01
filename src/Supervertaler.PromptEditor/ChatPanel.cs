@@ -392,7 +392,7 @@ namespace Supervertaler.PromptEditor
             if (!_split.Panel1Collapsed)
             {
                 // A third of the panel, between 160 and 260 logical pixels.
-                var scale = DeviceDpi / 96f;
+                var scale = Dpi.System / 96f;
                 _split.SplitterDistance = (int)Math.Max(160 * scale, Math.Min(260 * scale, _split.Width / 3f));
             }
         }
@@ -1429,11 +1429,11 @@ namespace Supervertaler.PromptEditor
             foreach (var c in _attachStrip.Controls.Cast<Control>().ToList()) { _attachStrip.Controls.Remove(c); c.Dispose(); }
             foreach (var img in _pending)
             {
-                var chip = new Panel { Width = 76, Height = 74, Margin = new Padding(0, 0, 6, 0), BackColor = SystemColors.Window };
-                var thumb = ChatImages.Thumbnail(img.Data, 64);
-                var pic = new PictureBox { Image = thumb, SizeMode = PictureBoxSizeMode.CenterImage, Bounds = new Rectangle(2, 2, 72, 56) };
+                var chip = new Panel { Width = Dpi.Scale(76), Height = Dpi.Scale(74), Margin = new Padding(0, 0, Dpi.Scale(6), 0), BackColor = SystemColors.Window };
+                var thumb = ChatImages.Thumbnail(img.Data, Dpi.Scale(64));
+                var pic = new PictureBox { Image = thumb, SizeMode = PictureBoxSizeMode.CenterImage, Bounds = new Rectangle(Dpi.Scale(2), Dpi.Scale(2), Dpi.Scale(72), Dpi.Scale(56)) };
                 pic.Disposed += (s, e) => thumb?.Dispose();
-                var remove = new LinkLabel { Text = "✕ remove", AutoSize = true, Location = new Point(4, 57), LinkColor = SystemColors.HotTrack };
+                var remove = new LinkLabel { Text = "✕ remove", AutoSize = true, Location = new Point(Dpi.Scale(4), Dpi.Scale(57)), LinkColor = SystemColors.HotTrack };
                 var captured = img;
                 remove.LinkClicked += (s, e) => { _pending.Remove(captured); _sizeWarned = false; RefreshStrip(); Status(_pending.Count + _pendingDocs.Count > 0 ? PendingLine() : Hint); };
                 _tips.SetToolTip(pic, img.FileName + " (" + img.Width + " × " + img.Height + ")");
@@ -1444,13 +1444,13 @@ namespace Supervertaler.PromptEditor
             }
             foreach (var doc in _pendingDocs)
             {
-                var chip = new Panel { Width = 190, Height = 74, Margin = new Padding(0, 0, 6, 0), BackColor = SystemColors.Window };
-                var title = new Label { Text = "📄 " + doc.FileName, AutoEllipsis = true, Bounds = new Rectangle(4, 6, 182, 20) };
-                var detail = new Label { Text = DocumentDetail(doc), ForeColor = SystemColors.GrayText, Bounds = new Rectangle(4, 28, 182, 20) };
+                var chip = new Panel { Width = Dpi.Scale(190), Height = Dpi.Scale(74), Margin = new Padding(0, 0, Dpi.Scale(6), 0), BackColor = SystemColors.Window };
+                var title = new Label { Text = "📄 " + doc.FileName, AutoEllipsis = true, Bounds = new Rectangle(Dpi.Scale(4), Dpi.Scale(6), Dpi.Scale(182), Dpi.Scale(20)) };
+                var detail = new Label { Text = DocumentDetail(doc), ForeColor = SystemColors.GrayText, Bounds = new Rectangle(Dpi.Scale(4), Dpi.Scale(28), Dpi.Scale(182), Dpi.Scale(20)) };
                 var captured = doc;
                 var isPdf = _pdf.TryGetValue(doc, out var choice);
                 var remove = new LinkLabel { Text = isPdf ? "✕" : "✕ remove", AutoSize = true, LinkColor = SystemColors.HotTrack };
-                remove.Location = new Point(isPdf ? 168 : 4, 52);
+                remove.Location = new Point(Dpi.Scale(isPdf ? 168 : 4), Dpi.Scale(52));
                 remove.LinkClicked += (s, e) => { _pendingDocs.Remove(captured); _pdf.Remove(captured); _sizeWarned = false; RefreshStrip(); Status(_pending.Count + _pendingDocs.Count > 0 ? PendingLine() : Hint); };
                 _tips.SetToolTip(remove, "Remove this attachment (" + doc.FileName + ")");
                 _tips.SetToolTip(title, isPdf ? doc.FileName + Environment.NewLine + PdfTip(doc, choice) : doc.FileName);

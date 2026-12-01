@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.Linq;
 using System.Windows.Forms;
+using Supervertaler.MemoQ.Core;
 
 namespace Supervertaler.PromptEditor
 {
@@ -125,8 +126,9 @@ namespace Supervertaler.PromptEditor
             return host;
         }
 
-        private int ToLogical(int px) => (int)Math.Round(px * 96.0 / Math.Max(96, DeviceDpi));
-        private int ToPixels(int logical) => (int)Math.Round(logical * Math.Max(96, DeviceDpi) / 96.0);
+        // Dpi, not DeviceDpi, which answers 96 here whatever the screen.
+        private static int ToLogical(int px) => Dpi.ToLogical(px);
+        private static int ToPixels(int logical) => Dpi.Scale(logical);
 
         /// <summary>Chooses wide or narrow from the space available, then arranges.</summary>
         internal void ApplyChatLayout()

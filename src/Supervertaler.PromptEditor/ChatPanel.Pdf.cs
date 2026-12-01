@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Windows.Forms;
+using Supervertaler.MemoQ.Core;
 using Supervertaler.Core;
 using Supervertaler.Core.Models;
 using Supervertaler.MemoQ.Settings;
@@ -129,7 +130,7 @@ namespace Supervertaler.PromptEditor
                 Name = "pdfMode",
                 Text = text,
                 AutoSize = true,
-                Location = new Point(4, 52),
+                Location = new Point(Dpi.Scale(4), Dpi.Scale(52)),
                 LinkColor = !c.HasText && !readsPdf ? Color.Firebrick : SystemColors.HotTrack,
             };
             _tips.SetToolTip(link, PdfTip(d, c));
