@@ -317,11 +317,29 @@ if [[ "$DEPLOY_OK" == "1" ]]; then
     # visible to this shell and to nothing else. An hour was spent on a folder
     # that was "empty" in Explorer and full in bash. The data folder is on a
     # real path, and memoQ, the tool and the user all see the same files.
+    #
+    # Read with PowerShell, which every Windows has. It was `python`, and on a
+    # computer whose only python is the Microsoft Store stub that failed, the
+    # fallback below kicked in, and the tool went into the default folder while
+    # the user's data folder was elsewhere (second laptop, 1 Dec 2026). So the
+    # default is used only when there is no config.json at all; one that exists
+    # but cannot be read stops the deploy instead of guessing.
     SV_CFG="$APPDATA/Supervertaler/config.json"
-    SV_ROOT="$(python -c "import json,sys;print(json.load(open(sys.argv[1]))['user_data_path'])" "$SV_CFG" 2>/dev/null || true)"
-    [[ -n "$SV_ROOT" ]] || SV_ROOT="$USERPROFILE/Supervertaler"
-    PREVIEW_DST="$(cygpath -u "$SV_ROOT")/memoq/preview"
-    if [[ -f "$PREVIEW_SRC/Supervertaler.MemoQ.Preview.exe" ]]; then
+    SV_ROOT=""
+    if [[ -f "$SV_CFG" ]]; then
+        SV_ROOT="$(powershell.exe -NoProfile -Command \
+            "(Get-Content -Raw '$(cygpath -w "$SV_CFG")' | ConvertFrom-Json).user_data_path" 2>/dev/null | tr -d '\r')"
+        if [[ -z "$SV_ROOT" ]]; then
+            echo "ERROR: could not read user_data_path from $(cygpath -w "$SV_CFG"); not deploying the preview tool" >&2
+            DEPLOY_OK=0
+        fi
+    else
+        SV_ROOT="$USERPROFILE/Supervertaler"
+    fi
+    if [[ -z "$SV_ROOT" ]]; then
+        :   # reported above; the tool is left where it is
+    elif [[ -f "$PREVIEW_SRC/Supervertaler.MemoQ.Preview.exe" ]]; then
+        PREVIEW_DST="$(cygpath -u "$SV_ROOT")/memoq/preview"
         if tasklist.exe //FI "IMAGENAME eq Supervertaler.MemoQ.Preview.exe" 2>/dev/null | grep -qi "Supervertaler.MemoQ.Preview"; then
             echo "WARN  preview tool is running; not replaced (quit it from the tray and rerun)"
         else
