@@ -22,7 +22,7 @@ namespace Supervertaler.PromptEditor
     /// frontmatter block looks like, which is the entire design: a second
     /// implementation of the format is how keys got silently deleted before.
     /// </summary>
-    internal sealed class MainForm : Form
+    internal sealed partial class MainForm : Form
     {
         private readonly PromptLibrary _library = new PromptLibrary();
 
@@ -113,7 +113,24 @@ namespace Supervertaler.PromptEditor
             BuildUi();
             RetagPromptFiles();
             LoadTree();
-            SelectPrompt(_openAtRelativePath);
+            SelectStartPrompt();
+        }
+
+        /// <summary>
+        /// What the window opens on: the prompt it was asked to open, else the
+        /// active prompt, else the Default Translation Prompt; never an empty pane
+        /// (Michael, 27 Nov 2026).
+        /// </summary>
+        private void SelectStartPrompt()
+        {
+            if (!string.IsNullOrWhiteSpace(_openAtRelativePath)) SelectPrompt(_openAtRelativePath);
+            if (_tree.SelectedNode?.Tag is PromptTemplate) return;
+            SelectPrompt(SharedSettings.PromptPath);
+            if (_tree.SelectedNode?.Tag is PromptTemplate) return;
+            var shipped = AllNodes(_tree.Nodes).FirstOrDefault(n => n.Tag is PromptTemplate p
+                && string.Equals(p.Name, "Default Translation Prompt", StringComparison.OrdinalIgnoreCase)
+                && (p.RelativePath ?? "").StartsWith("Translate", StringComparison.OrdinalIgnoreCase));
+            if (shipped != null) { _tree.SelectedNode = shipped; shipped.EnsureVisible(); }
         }
 
         /// <summary>
@@ -243,6 +260,10 @@ namespace Supervertaler.PromptEditor
             // and the website call it, so a user who has read about AutoPrompt
             // finds a button called AutoPrompt. The tooltip carries the
             // explanation the name drops.
+            memoqMenu.DropDownItems.Add(new ToolStripMenuItem("&Chat with the AI", null, (s, e) => ShowChat())
+            {
+                ToolTipText = "Shows Supervertaler Chat in this window"
+            });
             memoqMenu.DropDownItems.Add(new ToolStripMenuItem("&Sync with memoQ now", null, (s, e) => SyncProject()));
             memoqMenu.DropDownItems.Add(new ToolStripMenuItem("&FigureLens…", null, (s, e) => ShowImages()));
             memoqMenu.DropDownItems.Add(new ToolStripMenuItem("&AutoPrompt…", null, (s, e) => DraftForProject())
@@ -710,7 +731,7 @@ namespace Supervertaler.PromptEditor
             };
             _split.Panel1.Controls.Add(_tree);
             _split.Panel1.Controls.Add(_job);
-            _split.Panel2.Controls.Add(right);
+            _split.Panel2.Controls.Add(BuildChatArea(right));
 
             var strip = new StatusStrip();
             _status = new ToolStripStatusLabel { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
@@ -750,11 +771,14 @@ namespace Supervertaler.PromptEditor
             {
                 if (!ConfirmDiscard()) { e.Cancel = true; return; }
                 SaveWindowGeometry();
+                PutChatBack(closeWindow: true);
             };
 
             Shown += (s, e) =>
             {
                 ApplyWindowGeometry();
+                ApplyChatLayout();
+                if (OpenChatOnStart) ShowChat();
 
                 // Again here, and this is the call that does the work: the tree is
                 // built in the constructor, before the window has a handle, and
@@ -948,7 +972,11 @@ namespace Supervertaler.PromptEditor
 
         /// <summary>
         /// %LocalAppData%\Supervertaler.PromptEditor\window.txt — five integers:
-        /// left, top, width, height, splitter, plus 1/0 for maximised.
+        /// left, top, width, height, splitter, plus 1/0 for maximised, plus the
+        /// chat's width beside the prompt (logical pixels) and 1 when the user
+        /// chose that width by dragging (0: the chat and the prompt share the
+        /// space evenly). Both added for the chat; older files have neither, or
+        /// only the width, and get the even split.
         /// A plain line of numbers rather than JSON: there is nothing here worth
         /// a parser, and a corrupt file must only ever cost the default layout.
         /// </summary>
@@ -1003,6 +1031,16 @@ namespace Supervertaler.PromptEditor
 
                         if (v[5] == 1) WindowState = FormWindowState.Maximized;
 
+                        // The chat's width counts only once the divider has been dragged
+                        // (the 8th number); files written before 27 Nov always held the
+                        // old default there, so they get the even split.
+                        if (parts.Length >= 8 && int.TryParse(parts[6].Trim(), out var chatWidth)
+                            && parts[7].Trim() == "1")
+                        {
+                            ChatWidthLogical = chatWidth;
+                            ChatWidthChosen = true;
+                        }
+
                         _split.SplitterDistance = Math.Max(
                             _split.Panel1MinSize,
                             Math.Min(v[4], _split.Width - _split.Panel2MinSize - _split.SplitterWidth));
@@ -1038,7 +1076,7 @@ namespace Supervertaler.PromptEditor
                 File.WriteAllText(GeometryFile, string.Join(",", new[]
                 {
                     bounds.Left, bounds.Top, bounds.Width, bounds.Height,
-                    _split.SplitterDistance, maximized
+                    _split.SplitterDistance, maximized, ChatWidthLogical, ChatWidthChosen ? 1 : 0
                 }));
             }
             catch
@@ -1512,6 +1550,7 @@ namespace Supervertaler.PromptEditor
             if (_promptFields != null) _promptFields.Visible = !on;
             _editor.Visible = !on;
             _warnings.Visible = !on;
+            _promptPaneEmpty = on;
         }
 
         private void Clear()

@@ -245,6 +245,9 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE"
 
 cp "$OUTPUT" "$OUTPUT_TB" "$OUTPUT_ED" "$STAGE/"
+# The editor's PDF text reader, which goes into a subfolder of Addins (deploy.ps1).
+PDFPIG_DIR="$(dirname "$OUTPUT_ED")/Supervertaler-PdfPig"
+[[ -d "$PDFPIG_DIR" ]] && mkdir -p "$STAGE/Supervertaler-PdfPig" && cp "$PDFPIG_DIR"/*.dll "$STAGE/Supervertaler-PdfPig/"
 cp "$ROOT/tools/deploy.ps1" "$STAGE/"
 
 # The Claude Desktop extension, when it has been built. The installer ships it
@@ -271,7 +274,9 @@ DEPLOY_LOG=""
 # on the DLLs' own OK lines and declared success.
 DEPLOY_OK=1
 MISSING=""
-for f in Supervertaler.MemoQ.dll Supervertaler.MemoQ.Terms.dll Supervertaler.PromptEditor.exe          Supervertaler-for-memoQ-MCP-Server.mcpb; do
+PDFPIG_FILES=""
+[[ -d "$STAGE/Supervertaler-PdfPig" ]] && PDFPIG_FILES="$(cd "$STAGE" && ls Supervertaler-PdfPig/*.dll)"
+for f in Supervertaler.MemoQ.dll Supervertaler.MemoQ.Terms.dll Supervertaler.PromptEditor.exe          Supervertaler-for-memoQ-MCP-Server.mcpb $PDFPIG_FILES; do
     staged="$STAGE/$f"
     landed="$ADDINS/$f"
     [[ -f "$staged" ]] || continue

@@ -46,6 +46,20 @@ namespace Supervertaler.PromptEditor
         /// </summary>
         public static MemoQBridgeClient TryConnect(out string reason)
         {
+            return TryReadHandshake(out var baseUrl, out var token, out reason)
+                ? new MemoQBridgeClient(baseUrl, token)
+                : null;
+        }
+
+        /// <summary>
+        /// The live bridge's address and token, or false with a reason. Shared by
+        /// this client and Supervertaler Chat's context reader, which wants short
+        /// timeouts of its own.
+        /// </summary>
+        public static bool TryReadHandshake(out string baseUrl, out string token, out string reason)
+        {
+            baseUrl = null;
+            token = null;
             reason = null;
             try
             {
@@ -53,26 +67,28 @@ namespace Supervertaler.PromptEditor
                 {
                     reason = "memoQ is not running with the Supervertaler engine active. Open your project in memoQ "
                            + "and click into a segment (or run Pre-translate), then try again.";
-                    return null;
+                    return false;
                 }
 
                 var text = File.ReadAllText(HandshakePath);
                 var port = Regex.Match(text, "\"port\"\\s*:\\s*(\\d+)").Groups[1].Value;
-                var token = Regex.Match(text, "\"token\"\\s*:\\s*\"([^\"]+)\"").Groups[1].Value;
+                var foundToken = Regex.Match(text, "\"token\"\\s*:\\s*\"([^\"]+)\"").Groups[1].Value;
                 var pid = Regex.Match(text, "\"pid\"\\s*:\\s*(\\d+)").Groups[1].Value;
 
                 if (!IsAlive(pid))
                 {
                     reason = "memoQ appears to have closed. Start it, open your project and click into a segment.";
-                    return null;
+                    return false;
                 }
 
-                return new MemoQBridgeClient("http://127.0.0.1:" + port, token);
+                baseUrl = "http://127.0.0.1:" + port;
+                token = foundToken;
+                return true;
             }
             catch (Exception ex)
             {
                 reason = "Could not read the bridge handshake: " + ex.Message;
-                return null;
+                return false;
             }
         }
 

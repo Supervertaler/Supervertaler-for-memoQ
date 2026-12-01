@@ -24,10 +24,21 @@ namespace Supervertaler.PromptEditor
     /// </summary>
     internal static class MemoQAssemblies
     {
-        // Names already looked for. A handler that calls LoadFrom re-enters
-        // itself for the same name, and an unguarded one recurses until the
-        // stack goes - which it duly did while this was being written.
-        private static readonly HashSet<string> _tried =
+        /// <summary>
+        /// The chat's PDF text reader (PdfPig) and its helpers, in a subfolder of
+        /// Addins: memoQ loads every .dll directly in Addins at start-up, never one
+        /// in a subfolder (see the .csproj).
+        /// </summary>
+        internal const string PdfPigFolder = "Supervertaler-PdfPig";
+
+        // What each name resolved to (null: looked for and not there), so a second
+        // request for the same name - another version of System.Memory, say - gets
+        // the assembly already loaded rather than a failure. Answered under one lock:
+        // LoadFrom re-enters the handler for the same name on the same thread, which
+        // _resolving catches (unguarded it recursed until the stack went, once).
+        private static readonly Dictionary<string, Assembly> _found =
+            new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
+        private static readonly HashSet<string> _resolving =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         private static readonly object _lock = new object();
@@ -38,30 +49,63 @@ namespace Supervertaler.PromptEditor
             AppDomain.CurrentDomain.AssemblyResolve += (sender, args) =>
             {
                 var name = new AssemblyName(args.Name).Name;
-
                 lock (_lock)
                 {
-                    if (!_tried.Add(name)) return null;
-                }
-
-                var root = MemoQRoot();
-                if (root == null) return null;
-
-                var candidate = Path.Combine(root, name + ".dll");
-                if (!File.Exists(candidate)) return null;
-
-                try
-                {
-                    return Assembly.LoadFrom(candidate);
-                }
-                catch
-                {
-                    // A failure here is one feature not working, never a
-                    // failure to start: the editor's other eight panes have
-                    // nothing to do with memoQ's assemblies.
-                    return null;
+                    if (_found.TryGetValue(name, out var known)) return known;
+                    if (!_resolving.Add(name)) return null;
+                    Assembly result = null;
+                    try
+                    {
+                        var path = Pick(name);
+                        if (path != null) result = Assembly.LoadFrom(path);
+                    }
+                    catch
+                    {
+                        // A failure here is one feature not working, never a
+                        // failure to start: the editor's other eight panes have
+                        // nothing to do with memoQ's assemblies.
+                    }
+                    finally
+                    {
+                        _resolving.Remove(name);
+                    }
+                    _found[name] = result;
+                    return result;
                 }
             };
+        }
+
+        /// <summary>
+        /// memoQ's copy or ours in <see cref="PdfPigFolder"/>, whichever is the
+        /// newer version (memoQ's on a tie): System.Memory and friends exist in
+        /// both, and the newer one serves both memoQ's SQLite and PdfPig.
+        /// </summary>
+        private static string Pick(string name)
+        {
+            string best = null;
+            Version bestVersion = null;
+            var root = MemoQRoot();
+            var here = Here();
+            var candidates = new[]
+            {
+                root == null ? null : Path.Combine(root, name + ".dll"),
+                here == null ? null : Path.Combine(here, PdfPigFolder, name + ".dll"),
+            };
+            foreach (var c in candidates)
+            {
+                if (c == null || !File.Exists(c)) continue;
+                Version v;
+                try { v = AssemblyName.GetAssemblyName(c).Version; }
+                catch { continue; }
+                if (best == null || v > bestVersion) { best = c; bestVersion = v; }
+            }
+            return best;
+        }
+
+        private static string Here()
+        {
+            try { return Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location); }
+            catch { return null; }
         }
 
         /// <summary>

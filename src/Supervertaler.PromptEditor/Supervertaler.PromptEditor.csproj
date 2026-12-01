@@ -65,9 +65,47 @@
     </EmbeddedResource>
   </ItemGroup>
 
+  <!--
+    PdfPig (Apache-2.0), for the chat's "Send as text only" on a PDF. The
+    official package is "PdfPig"; "UglyToad.PdfPig" on nuget.org is a look-alike
+    by someone else and must never be used.
+
+    Its DLLs go into a SUBFOLDER, Supervertaler-PdfPig, never beside this exe:
+    the editor lives in memoQ's Addins folder, and memoQ calls Assembly.LoadFrom
+    on every .dll there at start-up. memoQ does not look into subfolders.
+    MemoQAssemblies finds them there for the editor; memoQ itself never loads
+    them. Its helpers (System.Memory and friends) go into the same subfolder,
+    and the resolver takes whichever copy is newer, memoQ's or ours: memoQ 11
+    and 12 ship versions new enough, so normally memoQ's wins.
+  -->
+  <PropertyGroup>
+    <!-- The installer ships the exe alone, without an .exe.config, so a build that
+         relied on generated binding redirects would work here and fail installed.
+         MemoQAssemblies answers every version of a name with the one copy it loads. -->
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="PdfPig" Version="0.1.16" />
+    <Compile Include="..\..\core\pdfpig\ChatPdfText.cs">
+      <Link>Core\ChatPdfText.cs</Link>
+    </Compile>
+  </ItemGroup>
+  <Target Name="PdfPigIntoItsOwnFolder" AfterTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <ReferenceCopyLocalPaths Condition="'%(ReferenceCopyLocalPaths.NuGetPackageId)' == 'PdfPig' Or '%(ReferenceCopyLocalPaths.NuGetPackageId)' == 'System.Memory' Or '%(ReferenceCopyLocalPaths.NuGetPackageId)' == 'System.Buffers' Or '%(ReferenceCopyLocalPaths.NuGetPackageId)' == 'System.Numerics.Vectors' Or '%(ReferenceCopyLocalPaths.NuGetPackageId)' == 'System.Runtime.CompilerServices.Unsafe' Or '%(ReferenceCopyLocalPaths.NuGetPackageId)' == 'Microsoft.Bcl.HashCode' Or '%(ReferenceCopyLocalPaths.NuGetPackageId)' == 'System.ValueTuple'">
+        <DestinationSubDirectory>Supervertaler-PdfPig\</DestinationSubDirectory>
+      </ReferenceCopyLocalPaths>
+      <!-- No documentation files or symbols in the shipped folder. -->
+      <ReferenceCopyLocalPaths Remove="@(ReferenceCopyLocalPaths)" Condition="'%(Extension)' == '.xml' Or '%(Extension)' == '.pdb'" />
+    </ItemGroup>
+  </Target>
+
   <ItemGroup>
     <!-- For the bridge client (AutoPrompt): not in net48's default SDK reference set. -->
     <Reference Include="System.Net.Http" />
+    <!-- FileSystem.DeleteDirectory to the Recycle Bin, for deleting a saved chat
+         (ChatForm). A framework assembly, so nothing is deployed. -->
+    <Reference Include="Microsoft.VisualBasic" />
     <!-- For reading the Trados key store, which is JSON. -->
     <Reference Include="System.Runtime.Serialization" />
     <!-- For the font's own character map, which is how a missing icon

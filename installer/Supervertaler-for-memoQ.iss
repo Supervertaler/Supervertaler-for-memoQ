@@ -111,6 +111,7 @@ FinishedLabel=Supervertaler is installed, but memoQ does not use it yet.%n%nStar
 Source: "{#SrcRoot}\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll";               DestDir: "{code:SlotAddins|{#Slot}}"; Check: HasSlot({#Slot}); Flags: ignoreversion
 Source: "{#SrcRoot}\Supervertaler.MemoQ.Terms\bin\Release\Supervertaler.MemoQ.Terms.dll";   DestDir: "{code:SlotAddins|{#Slot}}"; Check: HasSlot({#Slot}); Flags: ignoreversion
 Source: "{#SrcRoot}\Supervertaler.PromptEditor\bin\Release\Supervertaler.PromptEditor.exe"; DestDir: "{code:SlotAddins|{#Slot}}"; Check: HasSlot({#Slot}); Flags: ignoreversion
+Source: "{#SrcRoot}\Supervertaler.PromptEditor\bin\Release\Supervertaler-PdfPig\*.dll";      DestDir: "{code:SlotAddins|{#Slot}}\Supervertaler-PdfPig"; Check: HasSlot({#Slot}); Flags: ignoreversion
 Source: "..\dist\Supervertaler-for-memoQ-MCP-Server.mcpb";                                 DestDir: "{code:SlotAddins|{#Slot}}"; Check: HasSlot({#Slot}); Flags: ignoreversion
 Source: "{#SqliteDir}\Microsoft.Data.Sqlite.dll";               DestDir: "{code:SlotAddins|{#Slot}}"; Check: SlotNeedsSqlite({#Slot}); Flags: ignoreversion
 Source: "{#SqliteDir}\SQLitePCLRaw.core.dll";                   DestDir: "{code:SlotAddins|{#Slot}}"; Check: SlotNeedsSqlite({#Slot}); Flags: ignoreversion
@@ -123,6 +124,10 @@ Source: "{#SqliteDir}\e_sqlite3.dll"; DestDir: "{code:SlotAddins|{#Slot}}\runtim
 ; What each slot carries, and why:
 ;
 ; - The add-in, the terminology add-in and the editor.
+; - The editor's PDF text reader (PdfPig, Apache-2.0) and its helpers, in a
+;   Supervertaler-PdfPig SUBFOLDER: memoQ loads every .dll directly in Addins as
+;   an assembly at start-up, never one in a subfolder. The editor finds them
+;   there itself (MemoQAssemblies); memoQ never loads them.
 ; - The Claude Desktop extension, beside the editor because that is where the
 ;   editor looks for it - the Connect AI assistant dialog opens it for the user
 ;   rather than sending them to a download page. memoQ ignores it: it scans this
@@ -152,6 +157,8 @@ Name: "pdfpreview"; Description: "Also download and install memoQ's free PDF Pre
 ; get that without doing it themselves. The tile takes its icon from the exe's
 ; own Win32 icon, which already carries the mark, so nothing else is needed.
 Name: "{autoprograms}\Supervertaler for memoQ"; Filename: "{code:MemoQAddins}\Supervertaler.PromptEditor.exe"
+; Supervertaler Chat: opens the editor on its chat, or brings the open editor forward on it (docs/design/memoq-chat-window.md).
+Name: "{autoprograms}\Supervertaler Chat"; Filename: "{code:MemoQAddins}\Supervertaler.PromptEditor.exe"; Parameters: "--chat"
 
 [Code]
 const
