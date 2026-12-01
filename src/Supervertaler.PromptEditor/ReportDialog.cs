@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.Windows.Forms;
+using Supervertaler.MemoQ.Core;
 
 namespace Supervertaler.PromptEditor
 {
@@ -120,7 +121,8 @@ namespace Supervertaler.PromptEditor
         /// </summary>
         private void FitText(TextBox body, Button ok)
         {
-            var cap = LogicalToDeviceUnits(MaxTextHeight);
+            // Dpi, not LogicalToDeviceUnits: that scales by DeviceDpi, which is 96 here.
+            var cap = Dpi.Scale(MaxTextHeight);
             body.ScrollBars = ScrollBars.None;
 
             // The last line's top, from the box's own layout, plus one line.
@@ -128,7 +130,7 @@ namespace Supervertaler.PromptEditor
             var lines = body.GetLineFromCharIndex(last) + 1;
             var lastTop = body.GetPositionFromCharIndex(last).Y - body.GetPositionFromCharIndex(0).Y;
             var lineHeight = lines > 1 ? lastTop / (lines - 1) : body.Font.Height;
-            var needed = lastTop + lineHeight + LogicalToDeviceUnits(2);
+            var needed = lastTop + lineHeight + Dpi.Scale(2);
 
             // Wrapped at the narrower width a scroll bar leaves, the text is
             // longer still, so past the cap the box simply scrolls.

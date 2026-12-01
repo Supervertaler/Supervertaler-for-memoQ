@@ -102,7 +102,15 @@ namespace Supervertaler.MemoQ.Settings
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterParent;
-            AutoScaleMode = AutoScaleMode.Font;
+            // Everything below is placed in pixels at 96 DPI (100%), so the form
+            // has to say that is its baseline. memoQ is DPI-aware, which means
+            // Windows does not stretch this window, and with AutoScaleMode.Font
+            // and no AutoScaleDimensions WinForms had nothing to scale from
+            // either: at 250% the text came out at 250% inside a 100% layout,
+            // overlapping and cut off (seen 2026-11-30 on a high-resolution
+            // laptop). The editor's forms do the same, for the same reason.
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
             ClientSize = new Size(660, 686);
 
             // The ? in the title bar. This dialog is most of the plugin's UI, so
@@ -232,12 +240,20 @@ namespace Supervertaler.MemoQ.Settings
             // then says why and what to do, and it is read in full or not at all.
             // Room is made only when there is such a note, measured at the font in
             // use, so the dialog is laid out once and otherwise unchanged.
+            //
+            // The font is already at the screen's real size while the layout is
+            // still in 96-DPI pixels (it is scaled once, when the form loads), so
+            // the measurement is taken at the real width and brought back to
+            // 96-DPI pixels - otherwise the note would be scaled twice.
+            // Dpi.System, not DeviceDpi, which answers 96 inside memoQ.
+            var dpi = Dpi.System;
             foreach (var provider in LlmProviders.All)
             {
                 var problem = KeyProblem(provider);
                 if (problem == null) continue;
                 _apiKeyNote.Text = problem;
-                _apiKeyNote.Height = Math.Max(_apiKeyNote.Height, _apiKeyNote.GetPreferredSize(new Size(fieldW, 0)).Height);
+                var measured = _apiKeyNote.GetPreferredSize(new Size(fieldW * dpi / 96, 0)).Height * 96 / dpi;
+                _apiKeyNote.Height = Math.Max(_apiKeyNote.Height, measured + 1);
             }
             _apiKeyNote.Text = string.Empty;
             y += 24 + (_apiKeyNote.Height - 17);

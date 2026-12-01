@@ -202,7 +202,8 @@ namespace Supervertaler.PromptEditor
             ToolStripManager.Renderer = new FlatStrips();
 
             _editorFont = new Font("Consolas", 10.5f);
-            _iconSize = Glyphs.SizeFor(DeviceDpi);
+            // The real DPI: DeviceDpi says 96 here whatever the screen (see Dpi).
+            _iconSize = Glyphs.SizeFor(Dpi.System);
 
             // A menu bar rather than one strip of eleven buttons. The strip had
             // come to hold file operations, editing helpers, memoQ integration and
@@ -965,6 +966,21 @@ namespace Supervertaler.PromptEditor
         {
             var applied = false;
 
+            // Enough for the prompt list to be usable at any scale, so a width
+            // saved while the default was unscaled (a sliver at 250%) recovers.
+            // Set here, not when the split is built: before it has its real width
+            // a minimum this large is out of range and throws.
+            try
+            {
+                var min = Dpi.Scale(200);
+                if (min + _split.Panel2MinSize + _split.SplitterWidth < _split.Width)
+                    _split.Panel1MinSize = min;
+            }
+            catch
+            {
+                // Keep WinForms' default minimum.
+            }
+
             try
             {
                 if (File.Exists(GeometryFile))
@@ -1005,7 +1021,9 @@ namespace Supervertaler.PromptEditor
                 // Wide enough for the longest prompt names in a real library
                 // ("Explain selection (within context of surrounding segments)")
                 // without giving up the editor's share of a 1180px window.
-                _split.SplitterDistance = Math.Min(360, _split.Width / 3);
+                // 360 at 100%, scaled: unscaled it was a sliver at 250%.
+                _split.SplitterDistance = Math.Max(_split.Panel1MinSize,
+                    Math.Min(Dpi.Scale(360), _split.Width / 3));
             }
         }
 
