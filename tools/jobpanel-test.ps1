@@ -102,7 +102,7 @@ function Best($candidates, $project, $width) {
     return $best.Invoke($null, [object[]]@($list, $project, [int]$width, $measure))
 }
 
-$NAME = 'BRANTS (INOP-003-BE)'
+$NAME = 'ACMECO (PROJ-003-BE)'
 $wordings = @(
     "$NAME (project) + 2 background    ·    1 of 3 to the model",
     "$NAME (project) + 2 more    ·    1 of 3 to the model",
@@ -120,7 +120,7 @@ Check ((Best $wordings $NAME 50) -eq $wordings[3]) "then the spacing and 'to the
 # The name survives every rewording. This is the whole point of the change:
 # before it, the row read "ELLIPSIS (project) + 2 background" and named nothing.
 foreach ($w in 200, 70, 60, 50) {
-    Check ((Best $wordings $NAME $w).StartsWith('BRANTS')) "the termbase is still named at $w px"
+    Check ((Best $wordings $NAME $w).StartsWith('ACMECO')) "the termbase is still named at $w px"
 }
 
 # Only when no wording fits does it cut, and it cuts the shortest one. The row

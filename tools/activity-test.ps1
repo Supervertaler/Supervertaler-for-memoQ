@@ -27,7 +27,7 @@ function Check($ok, $label) {
 $real = @(
     '[2026-09-03 23:48:55.770] [42] CreateEngine: dut-NL -> eng-GB, provider=Anthropic, model=claude-opus-5',
     '[2026-09-03 23:49:00.656] [24] TB CreateEngine: dut-NL -> eng-GB, glossary=set',
-    '[2026-09-03 23:49:00.662] [24] TermIndex: loaded 162 term(s) (5 forbidden, 151 bucket(s)) from BRANTS.txt [dut-NL to eng-GB]',
+    '[2026-09-03 23:49:00.662] [24] TermIndex: loaded 162 term(s) (5 forbidden, 151 bucket(s)) from ACME.txt [dut-NL to eng-GB]',
     '[2026-09-03 23:51:22.456] [65] batch: 10 segment(s) sent, 10 returned | terms: 5 | recall: 0',
     '[2026-09-03 23:51:42.895] [65] batch: 10 segment(s) sent, 10 returned | terms: 21 | recall: 1',
     '[2026-09-05 18:20:01.100] [65] batch: 10 segment(s) sent, 10 returned | terms: 21 | recall: 1 | tokens: in 1,240 (cached 24,110) out 883',

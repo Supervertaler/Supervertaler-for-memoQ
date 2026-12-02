@@ -71,7 +71,7 @@ $d = Extract $headings
 Write-Host "$(if ($d.Count -eq 0) {'PASS'} else {'FAIL'}) a table whose header names no source/target column is skipped: $($d.Count) entries"
 
 # ---- 5. the real prompt ---------------------------------------------------
-$real = 'D:\Supervertaler\prompt_library\Translate\BRANTS (ORFF-033-NL-WO) v2.md'
+$real = 'D:\Supervertaler\prompt_library\Translate\ACME (PROJ-033-NL-WO) v2.md'
 if (Test-Path $real) {
     $e = Extract ([IO.File]::ReadAllText($real))
     $ePreferred = @($e | Where-Object { -not (Field $_ 'Forbidden') }).Count

@@ -65,7 +65,7 @@ Check $ok "names recovered from stems, $($stems.Count) cases"
 # Applying a marker and stripping it again must land exactly where it started,
 # or a prompt would be renamed a little further every time it was saved.
 $ok = $true
-foreach ($name in @('BRANTS (ORFF) dut-NL-eng-GB', 'Default Translation Prompt', 'Claim wording [draft]')) {
+foreach ($name in @('ACME (PROJ) dut-NL-eng-GB', 'Default Translation Prompt', 'Claim wording [draft]')) {
     foreach ($app in @('memoq', 'trados', 'workbench', 'both')) {
         $stem = $name + $tag.Invoke($null, [object[]]@($app))
         $back = $strip.Invoke($null, [object[]]@($stem))
