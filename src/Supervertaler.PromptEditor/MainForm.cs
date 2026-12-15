@@ -57,6 +57,15 @@ namespace Supervertaler.PromptEditor
         /// </summary>
         private string _articlePath;
 
+        /// <summary>
+        /// Set beside <see cref="_articlePath"/> when the open article is one of the
+        /// project's own files (the tree's "This project" section), with the version
+        /// it was read at: those are saved with a version check and a backup, since
+        /// a project manager or another program may change them meanwhile.
+        /// </summary>
+        private ProjectFiles.Entry _articleEntry;
+        private string _articleVersion;
+
         private ListBox _warnings;
         private ToolStripButton _save;
         private ToolStripDropDownButton _insert;
@@ -1124,6 +1133,12 @@ namespace Supervertaler.PromptEditor
 
                 _tree.ExpandAll();
 
+                // What belongs to the project memoQ has open: a handful of files at
+                // most, so it is shown opened out, above the banks.
+                var project = BuildProjectSection();
+                _tree.Nodes.Add(project);
+                project.Expand();
+
                 // Added after the expand, and left collapsed. Twenty-three banks
                 // with their articles opened out would bury the prompt library
                 // that the window is mostly for.
@@ -1171,6 +1186,138 @@ namespace Supervertaler.PromptEditor
             catch { /* cosmetic: a tree one notch to the right is not worth an error */ }
         }
 
+        /// <summary>
+        /// The open project's own files: its instructions (supervertaler-instructions.md
+        /// in the memoQ project folder, with any language files) and its notes in the
+        /// active bank (projects/&lt;project&gt;.md). One that does not exist yet is shown
+        /// greyed out, and selecting it offers to make it. When memoQ has not said
+        /// which project is open, or its folder is not on this computer, the section
+        /// says so instead.
+        /// </summary>
+        private TreeNode BuildProjectSection()
+        {
+            var name = (SharedSettings.MemoryBankProjectName ?? "").Trim();
+            var section = new TreeNode(name.Length > 0 ? "This project: " + name : "This project")
+            {
+                Tag = new SectionNode { Name = "This project" },
+                ToolTipText = "The project memoQ has open, as the panel above says."
+            };
+
+            try
+            {
+                Guid.TryParse(SharedSettings.MemoryBankProject ?? "", out var id);
+                var entries = ProjectFiles.For(id, name, SharedSettings.MemoryBank, out var why);
+                foreach (var entry in entries)
+                    section.Nodes.Add(new TreeNode(entry.Exists ? entry.Label : entry.Label + "   (not created yet)")
+                    {
+                        Tag = entry,
+                        ForeColor = entry.Exists ? SystemColors.WindowText : SystemColors.GrayText,
+                        ToolTipText = entry.Tip
+                    });
+                if (why != null)
+                    section.Nodes.Add(new TreeNode(why) { ForeColor = SystemColors.GrayText, ToolTipText = why });
+            }
+            catch (Exception ex)
+            {
+                section.Nodes.Add(new TreeNode("(could not be read: " + ex.Message + ")") { ForeColor = Color.Firebrick });
+            }
+
+            return section;
+        }
+
+        /// <summary>
+        /// Opens one of the project's files in the editor, making it first when it
+        /// does not exist yet and the person says so.
+        /// </summary>
+        private void OpenProjectFile(ProjectFiles.Entry entry)
+        {
+            if (!entry.Exists)
+            {
+                var what = entry.Kind == ProjectFiles.Kind.Instructions
+                    ? "Create " + Path.GetFileName(entry.Path) + " in the memoQ project folder?\r\n\r\n"
+                      + Path.GetDirectoryName(entry.Path) + "\r\n\r\n"
+                      + "Write the client's instructions, the purpose and audience of the text and anything "
+                      + "sensitive into it. Supervertaler sends it with every translation in this project."
+                    : "Create this project's notes in memory bank " + entry.Bank + "?\r\n\r\n" + entry.Path + "\r\n\r\n"
+                      + "They are read with this project's jobs only, and win over the rest of the bank.";
+                if (MessageBox.Show(this, what, "Supervertaler", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                {
+                    _current = null;
+                    _articlePath = null;
+                    _articleEntry = null;
+                    SetEditingEnabled(false);
+                    Clear();
+                    ShowEmptyPane(true);
+                    return;
+                }
+
+                var made = ProjectFiles.Create(entry);
+                if (!made.Ok && !made.Conflict)   // a conflict: it appeared meanwhile, so open that
+                {
+                    MessageBox.Show(this, "The file could not be created.\r\n\r\n" + made.Error,
+                        "Supervertaler", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+                entry.Exists = true;
+                if (_tree.SelectedNode?.Tag == entry)
+                {
+                    _tree.SelectedNode.Text = entry.Label;
+                    _tree.SelectedNode.ForeColor = SystemColors.WindowText;
+                }
+            }
+
+            var read = ProjectFiles.Load(entry);
+            if (!read.Ok)
+            {
+                MessageBox.Show(this, "Could not read the file.\r\n\r\n" + (read.Error ?? entry.Path + " no longer exists."),
+                    "Supervertaler", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            _loading = true;
+            try
+            {
+                ShowEmptyPane(false);
+                _current = null;
+                _articlePath = entry.Path;
+                _articleEntry = entry;
+                _articleVersion = read.Version;
+                _editor.Text = read.Content ?? "";
+                _warnings.Items.Clear();
+                _status.Text = entry.Path;
+                SetEditingEnabled(true);
+                ShowPromptFields(false);
+            }
+            finally
+            {
+                _loading = false;
+                _dirty = false;
+                UpdateDirtyUi();
+            }
+        }
+
+        private bool SaveProjectFile()
+        {
+            var saved = ProjectFiles.Save(_articleEntry, _editor.Text, _articleVersion);
+            if (saved.Conflict)
+            {
+                MessageBox.Show(this, Path.GetFileName(_articleEntry.Path) + " was changed outside this window since "
+                    + "you opened it, so it was not saved over.\r\n\r\nCopy what you wrote, open the file again "
+                    + "from the tree to see the other change, and put yours back in.",
+                    "Supervertaler", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+            if (!saved.Ok)
+            {
+                MessageBox.Show(this, "Could not save the file.\r\n\r\n" + saved.Error,
+                    "Supervertaler", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
+            }
+            _articleVersion = saved.Version ?? _articleVersion;
+            _status.Text = "Saved " + _articleEntry.Path + (saved.Backup != null ? " (the previous version is in " + saved.Backup + ")" : "");
+            return Saved();
+        }
+
         private TreeNode BuildBanks()
         {
             var section = new TreeNode("Memory banks") { Tag = new SectionNode { Name = "Memory banks" } };
@@ -1187,7 +1334,8 @@ namespace Supervertaler.PromptEditor
                     var articles = ArticleFiles(dir);
 
                     var isShared = Supervertaler.Core.MemoryBanks.IsSharedName(name);
-                    var label = name + (isShared ? "   \u00b7 always sent" : "");
+                    var approved = !isShared && dir != null && Supervertaler.Core.MemoryBanks.IsApproved(dir);
+                    var label = name + (isShared ? "   \u00b7 always sent" : approved ? "   \u00b7 approved" : "");
 
                     var node = new TreeNode(label)
                     {
@@ -1205,6 +1353,14 @@ namespace Supervertaler.PromptEditor
                         {
                             Tag = new BankArticleNode { Bank = name, Path = path, Title = Path.GetFileNameWithoutExtension(path) },
                             ToolTipText = path
+                        });
+
+                    // Each project's own notes, read with that project's jobs only.
+                    foreach (var path in ArticleFiles(dir == null ? null : Path.Combine(dir, Supervertaler.Core.MemoryBanks.ProjectsFolder)))
+                        node.Nodes.Add(new TreeNode(Supervertaler.Core.MemoryBanks.ProjectsFolder + "/" + Path.GetFileNameWithoutExtension(path))
+                        {
+                            Tag = new BankArticleNode { Bank = name, Path = path, Title = Path.GetFileNameWithoutExtension(path) },
+                            ToolTipText = path + "\r\nRead with the jobs of that project only."
                         });
 
                     section.Nodes.Add(node);
@@ -1348,6 +1504,10 @@ namespace Supervertaler.PromptEditor
                     LoadArticle(article);
                     return;
 
+                case ProjectFiles.Entry entry:
+                    OpenProjectFile(entry);
+                    return;
+
             }
 
             var prompt = e.Node?.Tag as PromptTemplate;
@@ -1402,6 +1562,7 @@ namespace Supervertaler.PromptEditor
                 // Coming back from an article: the prompt fields have to return,
                 // or the pane keeps the shape the last selection left it in.
                 _articlePath = null;
+                _articleEntry = null;
                 ShowPromptFields(true);
 
                 _name.Text = p.Name ?? "";
@@ -1467,6 +1628,7 @@ namespace Supervertaler.PromptEditor
                 ShowEmptyPane(false);
                 _current = null;
                 _articlePath = article.Path;
+                _articleEntry = null;
 
                 string text;
                 try
@@ -1516,6 +1678,8 @@ namespace Supervertaler.PromptEditor
 
         private bool SaveArticle()
         {
+            if (_articleEntry != null) return SaveProjectFile();
+
             try
             {
                 // Written back as it was read: UTF-8 with no byte order mark, which
@@ -2940,11 +3104,13 @@ namespace Supervertaler.PromptEditor
         private long _termbasesStamp;
         private long _settingsStamp;
         private string _bankSeen;
+        private string _projectSeen;
 
         private void StartSettingsWatch()
         {
             _settingsStamp = SharedSettings.FileStamp;
             _bankSeen = SharedSettings.MemoryBank ?? "";
+            _projectSeen = SharedSettings.MemoryBankProject ?? "";
             _termbasesStamp = TermbaseSelection.FileStamp;
             _settingsWatch.Tick += (s, e) =>
             {
@@ -2962,9 +3128,17 @@ namespace Supervertaler.PromptEditor
                 RefreshModel();
                 RefreshMcpMode();
 
-                // The tree marks the active bank; rebuild it only when that moved.
+                // The tree marks the active bank and lists the open project's files;
+                // rebuild it only when one of them moved.
                 var bank = SharedSettings.MemoryBank ?? "";
-                if (!string.Equals(bank, _bankSeen, StringComparison.Ordinal)) { _bankSeen = bank; LoadTree(); }
+                var project = SharedSettings.MemoryBankProject ?? "";
+                if (!string.Equals(bank, _bankSeen, StringComparison.Ordinal)
+                    || !string.Equals(project, _projectSeen, StringComparison.OrdinalIgnoreCase))
+                {
+                    _bankSeen = bank;
+                    _projectSeen = project;
+                    LoadTree();
+                }
             };
             _settingsWatch.Start();
         }

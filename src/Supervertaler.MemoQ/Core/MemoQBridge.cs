@@ -2309,12 +2309,17 @@ namespace Supervertaler.MemoQ.Core
             // which is normally nothing. It never falls back to "whichever was
             // used last": a bank supplies one client's terminology, and the
             // wrong one reads exactly like the right one.
-            var bank = Trim(q["bank"]) ?? SharedSettings.MemoryBank;
+            var named = Trim(q["bank"]);
+            var bank = named ?? SharedSettings.MemoryBank;
 
             int budget;
             if (!int.TryParse(q["tokenBudget"], out budget)) budget = 0;
 
             var context = _context;
+
+            // The open project's instructions go with the active bank only: a bank
+            // asked for by name is not this project's context.
+            var instructions = named == null ? OpenProjectInstructions(context) : null;
 
             TryWrite(ctx, 200, Json(SuperMemory.Context(
                 bank,
@@ -2323,7 +2328,28 @@ namespace Supervertaler.MemoQ.Core
                 budget,
                 PromptBuilder.DescribeLanguage(context?.SourceLangCode),
                 PromptBuilder.DescribeLanguage(context?.TargetLangCode),
-                LatestClientName())));
+                Trim(SharedSettings.MemoryBankProjectName),
+                instructions)));
+        }
+
+        /// <summary>
+        /// The instructions of the project memoQ has open, read now: its folder
+        /// from memoQ's project list by the project last recorded (by a request or
+        /// the live link), else the engine's own. Null when there is none.
+        /// </summary>
+        private static global::Supervertaler.Core.ProjectInstructions.Loaded OpenProjectInstructions(EngineContext context)
+        {
+            try
+            {
+                Guid.TryParse(SharedSettings.MemoryBankProject ?? "", out var project);
+                var folder = MemoQProjects.FolderOf(project) ?? context?.ProjectFolderOrNull();
+                return folder == null ? null : global::Supervertaler.Core.ProjectInstructions.Load(folder, context?.TargetLangCode);
+            }
+            catch (Exception ex)
+            {
+                PluginLog.Write("Could not read the project instructions for get_supermemory_context", ex);
+                return null;
+            }
         }
 
         private void HandleSuperMemorySearch(HttpListenerContext ctx)
@@ -2337,26 +2363,6 @@ namespace Supervertaler.MemoQ.Core
                 Trim(q["bank"]) ?? SharedSettings.MemoryBank,
                 Trim(q["q"]),
                 limit)));
-        }
-
-        /// <summary>
-        /// The memoQ project's Client field, from the most recent document seen.
-        ///
-        /// Only a label: the reader uses it to title the block, since the bank
-        /// itself is the selection. Null is a perfectly good answer.
-        /// </summary>
-        private static string LatestClientName()
-        {
-            try
-            {
-                return CaptureStore.Snapshot()
-                    .Select(d => d?.Client)
-                    .FirstOrDefault(c => !string.IsNullOrWhiteSpace(c));
-            }
-            catch (Exception)
-            {
-                return null;
-            }
         }
 
         private static string Trim(string value)

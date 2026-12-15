@@ -43,8 +43,11 @@ namespace Supervertaler.MemoQ.Core
         }
 
         /// <summary>Overridable so a harness can point at files of its own.</summary>
+        // Set by harnesses only, by reflection, so the editor's copy never sees an assignment.
+#pragma warning disable CS0649
         internal static string RegistryPathOverride;
         internal static string PreferencesPathOverride;
+#pragma warning restore CS0649
 
         private static string AppData =>
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MemoQ");
@@ -103,10 +106,28 @@ namespace Supervertaler.MemoQ.Core
                 }
                 catch (Exception ex)
                 {
-                    PluginLog.Write("MemoQProjects: could not read " + RegistryPath, ex);
+                    SharedSettings.ErrorSink("MemoQProjects: could not read " + RegistryPath, ex);
                     return new List<Entry>();
                 }
             }
+        }
+
+        /// <summary>
+        /// The folder of the project memoQ knows by <paramref name="projectId"/> -
+        /// the <c>ProjectGuid</c> of a translation request - when it is on this
+        /// computer; null otherwise. The registry row is checked against the disk,
+        /// since rows outlive the folders they name.
+        /// </summary>
+        public static string FolderOf(Guid projectId)
+        {
+            if (projectId == Guid.Empty) return null;
+            foreach (var project in Registered())
+            {
+                if (project.Id != projectId || string.IsNullOrWhiteSpace(project.Folder)) continue;
+                try { if (Directory.Exists(project.Folder)) return project.Folder; }
+                catch (Exception) { /* a path Windows refuses: not there */ }
+            }
+            return null;
         }
 
         /// <summary>
@@ -130,7 +151,7 @@ namespace Supervertaler.MemoQ.Core
             }
             catch (Exception ex)
             {
-                PluginLog.Write("MemoQProjects: could not read " + PreferencesPath, ex);
+                SharedSettings.ErrorSink("MemoQProjects: could not read " + PreferencesPath, ex);
             }
 
             roots.Add(DefaultRoot);
@@ -192,7 +213,7 @@ namespace Supervertaler.MemoQ.Core
                 }
                 catch (Exception ex)
                 {
-                    PluginLog.Write("MemoQProjects: could not read the documents of " + project.Folder, ex);
+                    SharedSettings.ErrorSink("MemoQProjects: could not read the documents of " + project.Folder, ex);
                 }
             }
 

@@ -197,6 +197,14 @@
     <Compile Include="..\Supervertaler.MemoQ\Core\DocumentFiles.cs">
       <Link>Shared\DocumentFiles.cs</Link>
     </Compile>
+    <!-- The project's instructions and project notes, for the tree's "This
+         project" section: where memoQ keeps the project, and the two files. -->
+    <Compile Include="..\Supervertaler.MemoQ\Core\MemoQProjects.cs">
+      <Link>Shared\MemoQProjects.cs</Link>
+    </Compile>
+    <Compile Include="..\Supervertaler.MemoQ\Core\ProjectFiles.cs">
+      <Link>Shared\ProjectFiles.cs</Link>
+    </Compile>
   </ItemGroup>
 
 </Project>

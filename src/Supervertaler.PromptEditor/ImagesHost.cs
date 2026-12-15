@@ -272,6 +272,22 @@ namespace Supervertaler.PromptEditor
             return dir;
         }
 
+        /// <summary>
+        /// <see cref="BankDir"/> for a write into the bank (figures.md, the figures
+        /// folder): null, with the reason, when the bank is marked approved
+        /// (approved: true in its brief.md). Such a bank holds only rules the client
+        /// signed off, and Supervertaler writes nothing into it, as in Trados.
+        /// </summary>
+        private static string WritableBankDir(out string reason)
+        {
+            var dir = BankDir(out reason);
+            if (dir == null || !MemoryBanks.IsApproved(dir)) return dir;
+            reason = "Memory bank “" + SharedSettings.MemoryBank.Trim() + "” is marked approved (approved: true in its brief.md), "
+                + "so Supervertaler does not write figures.md or images into it. Remove the mark to describe the "
+                + "figures here, or choose another bank for this project.";
+            return null;
+        }
+
         // ---- documents ---------------------------------------------------------
 
         private List<Doc> Gather(string bank, out string why, out bool connected)
@@ -378,7 +394,7 @@ namespace Supervertaler.PromptEditor
 
         private void Extract()
         {
-            var bankDir = BankDir(out var reason);
+            var bankDir = WritableBankDir(out var reason);
             if (bankDir == null) { Say(reason); return; }
             var folder = Path.Combine(bankDir, FiguresFolder);
             Directory.CreateDirectory(folder);
@@ -461,7 +477,7 @@ namespace Supervertaler.PromptEditor
         {
             if (Volatile.Read(ref _running) != 0) { Say("A description run is already going. Wait for it to finish."); return; }
 
-            var bankDir = BankDir(out var reason);
+            var bankDir = WritableBankDir(out var reason);
             if (bankDir == null) { Say(reason); return; }
             var bank = SharedSettings.MemoryBank.Trim();
             var folder = Path.Combine(bankDir, FiguresFolder);
@@ -591,7 +607,7 @@ namespace Supervertaler.PromptEditor
 
         private void WriteFigures()
         {
-            var bankDir = BankDir(out var reason);
+            var bankDir = WritableBankDir(out var reason);
             if (bankDir == null) { Say(reason); return; }
             var bank = SharedSettings.MemoryBank.Trim();
 
@@ -668,7 +684,7 @@ namespace Supervertaler.PromptEditor
                 sb.AppendLine();
             }
 
-            var bankDir = BankDir(out _);
+            var bankDir = WritableBankDir(out _);   // an approved bank gets no report file either
             var path = Path.Combine(bankDir ?? Path.GetTempPath(), "images-report.md");
             File.WriteAllText(path, sb.ToString().Replace("\r\n", "\n").Replace("\n", "\r\n"), new UTF8Encoding(false));
             Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });

@@ -10,6 +10,9 @@ any release tooling that buckets on these headings works for both.
 
 ### Added
 
+- ★ **Project instructions: a brief for one project, sent with every translation in it.** Put a file called `supervertaler-instructions.md` in the memoQ project folder (the folder that holds `project.mprx`) and write in it the client's instructions, the purpose and audience of the text and anything sensitive. Supervertaler sends it with every translation request of that project, inside the SuperMemory part of the prompt. Where they disagree, the instructions win over the memory bank, and the project's own notes in the bank (below) win over the instructions. It is also sent when no memory bank is chosen or the memory bank is switched off, and it goes to AutoPrompt, the chat and the MCP server's SuperMemory tool. Files for one target language work as in memory banks (`supervertaler-instructions.nl.md`, `supervertaler-instructions.nl-BE.md`). The file is read again for every request, so a change reaches the next segment. In the Supervertaler for memoQ window, the tree's new **This project** section lists the file for the project memoQ has open: click it to create it (it starts as a short template that is not sent until you write in it) and edit it there. A file changed outside the window meanwhile is not saved over, and the previous version is kept in the backups folder of your Supervertaler data folder. The same file works in Supervertaler for Trados.
+- **The project's own notes in a memory bank can be created and edited in the Supervertaler for memoQ window.** A memory bank's `projects` folder holds one file of notes per project (`projects/<project name>.md`), read only with that project's jobs and winning over the rest of the bank. memoQ already read them; the tree's **This project** section now lists the file for the open project in the active bank and creates it when you click it, and each bank in the tree shows its project files. A bank marked `approved: true` in its brief.md is marked **approved** in the tree, and the Images window no longer writes figures.md, its images or its report into such a bank: as in Supervertaler for Trados, Supervertaler writes nothing into an approved bank except a project's own notes.
+
 - **Prompt caching for Claude through an OpenAI-compatible gateway.** With the **OpenAI-compatible** provider and a Claude model on a gateway such as LiteLLM (any model name containing "claude"), the prompt is now marked for caching, as it already was for Anthropic, so the long part that repeats from request to request costs much less after the first. A gateway that refuses the marking is asked again without it, and is then not sent it again.
 
 ### Changed
@@ -20,6 +23,7 @@ any release tooling that buckets on these headings works for both.
 
 ### Fixed
 
+- **The MCP server's SuperMemory tool reads the project's own notes.** It looked them up under the memoQ client's name instead of the project's, so a project's notes in the bank never reached Claude or ChatGPT through it.
 - **A prompt you saved from a built-in one is edited in place again.** A prompt file still marked as built-in but with a name that is not one of Supervertaler's own prompts (for example a copy made with Supervertaler for Trados's **Clone** before version 213) was treated as built in, so each save in the editor made yet another copy. Only Supervertaler's own prompts are treated as built in now; your copies save like any other prompt.
 
 ## [0.1.34] – 2026-12-01

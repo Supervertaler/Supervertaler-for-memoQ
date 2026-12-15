@@ -85,7 +85,18 @@ namespace Supervertaler.MemoQ.Core
         private readonly object _kbLock = new object();
         private global::Supervertaler.Core.MemoryBankReader _kbReader;
         private string _kbReaderBank;
-        private readonly PerDocument<string> _kbBlocks = new PerDocument<string>();
+        private readonly PerDocument<BankPart> _kbBlocks = new PerDocument<BankPart>();
+
+        /// <summary>
+        /// The bank's half of the block: the text sent when the project has no
+        /// instructions, and the context it was made from, which the instructions
+        /// are placed into when it has (<see cref="KbContextBlock"/>).
+        /// </summary>
+        internal sealed class BankPart
+        {
+            public string Block;
+            public global::Supervertaler.Core.KbContext Context;
+        }
 
         // The article choice for a large bank, made once per job (see
         // BankExtract) and reused while the bank and the document stay the same,
@@ -694,7 +705,30 @@ namespace Supervertaler.MemoQ.Core
             catch (SemaphoreFullException) { }
         }
 
+        /// <summary>
+        /// The SuperMemory block for this request: the memory bank, with the
+        /// project's instructions (<c>supervertaler-instructions.md</c> in the memoQ
+        /// project folder) placed inside it, after the client section and before
+        /// the bank's project notes. The instructions go whether or not the bank
+        /// does: they belong to the project, not to the translator's bank, so with
+        /// the bank switched off or none chosen they stand alone.
+        ///
+        /// <para>The bank's part is remembered per document (see below); the
+        /// instructions are read again for every request, so an edit made while
+        /// memoQ is open reaches the next batch. That is a folder listing and at
+        /// most three small files per request (memoQ asks about ten rows at a
+        /// time), and the bytes stay the same until the file does, so the
+        /// provider's prompt cache is not disturbed.</para>
+        /// </summary>
         public string KbContextBlock()
+        {
+            var bank = BankBlock();
+            var instructions = InstructionsNow();
+            if (instructions == null || !instructions.HasContent) return bank?.Block;
+            return global::Supervertaler.Core.MemoryBankReader.FormatForPrompt(bank?.Context, instructions);
+        }
+
+        private BankPart BankBlock()
         {
             // Switched off: nothing from any bank goes, not even _shared. Said
             // once per change rather than per request, like the bank line itself.
@@ -777,7 +811,11 @@ namespace Supervertaler.MemoQ.Core
                             _articleChoices.Set(documentId, choiceKey, extract.ArticleChoice);
 
                         var selected = extract.Context.HasContent
-                            ? global::Supervertaler.Core.MemoryBankReader.FormatForPrompt(extract.Context)
+                            ? new BankPart
+                            {
+                                Block = global::Supervertaler.Core.MemoryBankReader.FormatForPrompt(extract.Context),
+                                Context = extract.Context,
+                            }
                             : null;
                         _kbBlocks.Set(slot, key, selected);
                         _reportedBank = null;   // the plain "sending" line applies again if the bank shrinks
@@ -794,10 +832,14 @@ namespace Supervertaler.MemoQ.Core
 
                     var block = ctx == null || !ctx.HasContent
                         ? null
-                        : global::Supervertaler.Core.MemoryBankReader.FormatForPrompt(ctx);
+                        : new BankPart
+                        {
+                            Block = global::Supervertaler.Core.MemoryBankReader.FormatForPrompt(ctx),
+                            Context = ctx,
+                        };
                     _kbBlocks.Set(slot, key, block);
 
-                    if (block != null) ReportBankOnce(bank, ctx, block);
+                    if (block != null) ReportBankOnce(bank, ctx, block.Block);
                     return block;
                 }
                 catch (Exception ex)
@@ -1132,6 +1174,20 @@ namespace Supervertaler.MemoQ.Core
         /// </summary>
         public string KbContextForAutoPrompt()
         {
+            // The project's instructions go whether or not the bank does, as they
+            // do with every translation request (KbContextBlock).
+            var instructions = InstructionsNow();
+            var ctx = BankForAutoPrompt();
+            try { return global::Supervertaler.Core.MemoryBankReader.FormatForPrompt(ctx, instructions); }
+            catch (Exception ex)
+            {
+                PluginLog.Write("Could not put the memory bank together for AutoPrompt", ex);
+                return null;
+            }
+        }
+
+        private global::Supervertaler.Core.KbContext BankForAutoPrompt()
+        {
             // The same switch: off means the bank leaves this machine for nothing.
             if (!SharedSettings.SendMemoryBank) return null;
 
@@ -1149,15 +1205,79 @@ namespace Supervertaler.MemoQ.Core
                     ProjectNameOrNull(), null, SourceLangCode, TargetLangCode,
                     tokenBudget: AutoPromptTokenBudget, forTranslation: true);
 
-                return ctx == null || !ctx.HasContent
-                    ? null
-                    : global::Supervertaler.Core.MemoryBankReader.FormatForPrompt(ctx);
+                return ctx == null || !ctx.HasContent ? null : ctx;
             }
             catch (Exception ex)
             {
                 PluginLog.Write("Could not load the memory bank at " + dir + " for AutoPrompt", ex);
                 return null;
             }
+        }
+
+        // What the log last said about the project instructions, so it says it
+        // once per change rather than once per request. Under _kbLock.
+        private string _reportedInstructions;
+
+        /// <summary>
+        /// The project's instructions for this request, read now: the
+        /// <c>supervertaler-instructions.md</c> files in the memoQ project folder
+        /// (<see cref="ProjectFolderOrNull"/>), for the request's target language.
+        /// Null when there is no folder or nothing could be read; never throws.
+        /// </summary>
+        internal global::Supervertaler.Core.ProjectInstructions.Loaded InstructionsNow()
+        {
+            try
+            {
+                var folder = ProjectFolderOrNull();
+                var loaded = folder == null
+                    ? null
+                    : global::Supervertaler.Core.ProjectInstructions.Load(folder, TargetLangCode);
+                ReportInstructionsOnce(global::Supervertaler.Core.ProjectInstructions.Describe(loaded));
+                return loaded;
+            }
+            catch (Exception ex)
+            {
+                PluginLog.Write("Could not read the project instructions", ex);
+                return null;
+            }
+        }
+
+        private void ReportInstructionsOnce(string line)
+        {
+            bool had;
+            lock (_kbLock)
+            {
+                if (string.Equals(_reportedInstructions, line, StringComparison.Ordinal)) return;
+                had = _reportedInstructions != null;
+                _reportedInstructions = line;
+            }
+            // Outside the lock: the label may read memoQ's files.
+            if (line != null) PluginLog.Write(line + " (" + ProjectLabel() + ")");
+            else if (had) PluginLog.Write("Project instructions: none for " + ProjectLabel() + ", so none are sent.");
+        }
+
+        /// <summary>
+        /// The memoQ project folder of the request being answered (the folder that
+        /// holds <c>project.mprx</c>), or null when it is not on this computer.
+        /// memoQ's own project list first, by the project GUID memoQ sends with
+        /// the request; then the folder the document was found in, for a project
+        /// that list does not name. Existence-checked every time: a project moved
+        /// or deleted while memoQ is open must not be read from where it was.
+        /// </summary>
+        internal string ProjectFolderOrNull()
+        {
+            try
+            {
+                var project = LastMetadata?.ProjectGuid ?? Guid.Empty;
+                if (project == Guid.Empty) project = CurrentProject;
+                var folder = MemoQProjects.FolderOf(project);
+                if (folder != null) return folder;
+
+                var doc = CurrentDocument;
+                folder = doc == Guid.Empty ? null : DocumentNames.Resolve(doc)?.Folder;
+                return !string.IsNullOrEmpty(folder) && Directory.Exists(folder) ? folder : null;
+            }
+            catch (Exception) { return null; }
         }
 
         /// <summary>

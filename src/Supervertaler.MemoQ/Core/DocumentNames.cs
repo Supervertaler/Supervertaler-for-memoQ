@@ -33,6 +33,8 @@ namespace Supervertaler.MemoQ.Core
             public string Document;
             /// <summary>The project's GUID from project.mprx, or Empty when the file could not be read.</summary>
             public Guid ProjectId;
+            /// <summary>The project folder the document was found in (it holds project.mprx).</summary>
+            public string Folder;
         }
 
         private static readonly object _lock = new object();
@@ -105,6 +107,7 @@ namespace Supervertaler.MemoQ.Core
             {
                 Project = string.IsNullOrWhiteSpace(project.Name) ? Path.GetFileName(project.Folder) : project.Name,
                 ProjectId = project.Id != Guid.Empty ? project.Id : ProjectIdOf(Path.Combine(project.Folder, "project.mprx")),
+                Folder = project.Folder,
                 Document = documentName.Trim()
             };
         }
@@ -131,6 +134,7 @@ namespace Supervertaler.MemoQ.Core
                     {
                         Project = string.IsNullOrWhiteSpace(project.Name) ? Path.GetFileName(project.Folder) : project.Name,
                         ProjectId = project.Id != Guid.Empty ? project.Id : ProjectIdOf(Path.Combine(project.Folder, "project.mprx")),
+                        Folder = project.Folder,
                         Document = DocumentNameIn(registered)
                     };
                 }
@@ -150,7 +154,8 @@ namespace Supervertaler.MemoQ.Core
                     var names = new Names
                     {
                         Project = Path.GetFileName(project),
-                        ProjectId = ProjectIdOf(Path.Combine(project, "project.mprx"))
+                        ProjectId = ProjectIdOf(Path.Combine(project, "project.mprx")),
+                        Folder = project
                     };
 
                     names.Document = DocumentNameIn(docDir);

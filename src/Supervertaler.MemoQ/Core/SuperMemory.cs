@@ -117,12 +117,23 @@ namespace Supervertaler.MemoQ.Core
         /// is active. The response carries a bank name either way, so falling
         /// back looks exactly like success while supplying another client's
         /// terminology — the caller has no way to tell.
+        ///
+        /// <para><paramref name="projectName"/> picks the bank's project notes
+        /// (<c>projects/&lt;project&gt;.md</c>). <paramref name="instructions"/> are the
+        /// open project's (<c>supervertaler-instructions.md</c>), placed as the
+        /// translation prompts place them; the caller passes them only for the
+        /// active bank, since another bank asked for by name is not this project's
+        /// context. With no bank to read they are the answer on their own.</para>
         /// </summary>
         public static ContextResponse Context(
             string bankName, string query, string domain, int tokenBudget,
-            string sourceLang, string targetLang, string projectName)
+            string sourceLang, string targetLang, string projectName,
+            global::Supervertaler.Core.ProjectInstructions.Loaded instructions = null)
         {
+            var hasInstructions = instructions != null && instructions.HasContent;
             var dir = global::Supervertaler.Core.MemoryBanks.DirFor(bankName);
+            if (dir == null && hasInstructions && string.IsNullOrWhiteSpace(bankName))
+                return InstructionsOnly(null, instructions, "No memory bank is chosen for this project.");
             if (dir == null)
             {
                 return new ContextResponse
@@ -143,6 +154,9 @@ namespace Supervertaler.MemoQ.Core
             var ctx = reader.LoadContext(projectName, domain, sourceLang, targetLang,
                                          tokenBudget: budget, queryText: query);
 
+            if ((ctx == null || !ctx.HasContent) && hasInstructions)
+                return InstructionsOnly(bankName, instructions, "The bank \"" + bankName + "\" has no content to load.");
+
             if (ctx == null || !ctx.HasContent)
             {
                 return new ContextResponse
@@ -159,6 +173,8 @@ namespace Supervertaler.MemoQ.Core
             if (!string.IsNullOrEmpty(ctx.StyleGuidePath)) sources.Add(ctx.StyleGuidePath);
             if (ctx.TerminologyPaths != null) sources.AddRange(ctx.TerminologyPaths);
             if (ctx.ExtraPaths != null) sources.AddRange(ctx.ExtraPaths);
+            if (!string.IsNullOrWhiteSpace(ctx.ProjectText) && ctx.ProjectPath != null) sources.Add(ctx.ProjectPath);
+            if (hasInstructions) sources.AddRange(instructions.Parts.Select(p => p.Path));
 
             // What did not fit. The budget is deliberately small, so trimming is
             // normal rather than exceptional - which is exactly why it has to be
@@ -176,15 +192,36 @@ namespace Supervertaler.MemoQ.Core
                 Client = ctx.ClientName,
                 Domain = ctx.DomainName ?? domain,
                 DetectionMethod = ctx.DetectionMethod,
-                Context = global::Supervertaler.Core.MemoryBankReader.FormatForPrompt(ctx),
+                Context = global::Supervertaler.Core.MemoryBankReader.FormatForPrompt(ctx, instructions),
                 Sources = sources,
                 Trimmed = trimmed,
-                Note = trimmed == null
+                Note = JoinNotes(trimmed == null
                     ? null
                     : trimmed.Count + " article(s) did not fit the " + budget.ToString("N0")
                       + "-token budget and are listed under \"trimmed\". Ask again with a larger "
-                      + "tokenBudget, or read one directly, if you need them."
+                      + "tokenBudget, or read one directly, if you need them.",
+                    global::Supervertaler.Core.ProjectInstructions.Describe(instructions))
             };
+        }
+
+        private static ContextResponse InstructionsOnly(
+            string bankName, global::Supervertaler.Core.ProjectInstructions.Loaded instructions, string why)
+        {
+            return new ContextResponse
+            {
+                Available = true,
+                Bank = bankName,
+                Context = global::Supervertaler.Core.MemoryBankReader.FormatForPrompt(null, instructions),
+                Sources = instructions.Parts.Select(p => p.Path).ToList(),
+                Note = why + " The project instructions below are sent with every translation all the same. "
+                       + global::Supervertaler.Core.ProjectInstructions.Describe(instructions)
+            };
+        }
+
+        private static string JoinNotes(string a, string b)
+        {
+            if (string.IsNullOrWhiteSpace(a)) return string.IsNullOrWhiteSpace(b) ? null : b;
+            return string.IsNullOrWhiteSpace(b) ? a : a + " " + b;
         }
 
         // ── search ───────────────────────────────────────────────────────
