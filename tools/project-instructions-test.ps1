@@ -176,7 +176,7 @@ $auto = [string]$engineT.GetMethod('KbContextForAutoPrompt').Invoke((U $e), @())
 Check ($auto.Contains('INSTRUCTIONS-MARKER-2') -and $auto.Contains('CLIENT-BRIEF-MARKER')) 'AutoPrompt gets the instructions with the bank'
 
 # ---- 4. get_supermemory_context ------------------------------------------------------
-$loaded = $instrT.GetMethod('Load').Invoke($null, @($projDir, 'dut', 32000))
+$loaded = $instrT.GetMethod('Load').Invoke($null, @([string]$projDir, 'dut', 32000))
 $context = $superMem.GetMethod('Context', $Static)
 $r = $context.Invoke($null, @('Acme', $null, $null, 0, 'English', 'Dutch', 'PROJ-001 Acme', $loaded))
 $text = [string](P $r 'Context')

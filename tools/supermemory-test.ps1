@@ -82,7 +82,7 @@ Check ($withArticles -gt 0) "article counts are real: $withArticles bank(s) with
 # reflection into a String parameter refuses one.
 $real = [string](@($names | Where-Object { $_ -ne '_shared' })[0])
 $ctx = $sm.GetMethod('Context', $Static).Invoke($null,
-    [object[]]@($real, $null, $null, 0, 'Dutch', 'English', $null))
+    [object[]]@($real, $null, $null, 0, 'Dutch', 'English', $null, $null))
 
 Check ((Field $ctx 'Available')) "read the bank '$real'"
 $block = Field $ctx 'Context'
@@ -93,7 +93,7 @@ Check (@(Field $ctx 'Sources').Count -gt 0) "sources are cited: $(@(Field $ctx '
 # The response carries a bank name either way, so a fall back would look
 # exactly like success while feeding the model another client's rules.
 $bogus = $sm.GetMethod('Context', $Static).Invoke($null,
-    [object[]]@('no-such-bank-xyz', $null, $null, 0, 'Dutch', 'English', $null))
+    [object[]]@('no-such-bank-xyz', $null, $null, 0, 'Dutch', 'English', $null, $null))
 
 Check (-not (Field $bogus 'Available')) 'an unknown bank is unavailable'
 Check ((Field $bogus 'Context') -eq $null) 'and returns no content at all'
@@ -101,13 +101,13 @@ Check ((Field $bogus 'Note') -like '*No memory bank called*') "and says which na
 
 # A blank bank name must behave the same way, not fall through to something.
 $blank = $sm.GetMethod('Context', $Static).Invoke($null,
-    [object[]]@('', $null, $null, 0, 'Dutch', 'English', $null))
+    [object[]]@('', $null, $null, 0, 'Dutch', 'English', $null, $null))
 Check (-not (Field $blank 'Available')) 'a blank bank name yields nothing rather than a default'
 
 # Path traversal: a bank name arrives over a localhost bridge and is used to
 # build a path, so it must not be able to leave the banks root.
 $evil = $sm.GetMethod('Context', $Static).Invoke($null,
-    [object[]]@('..\..\prompt_library', $null, $null, 0, 'Dutch', 'English', $null))
+    [object[]]@('..\..\prompt_library', $null, $null, 0, 'Dutch', 'English', $null, $null))
 Check (-not (Field $evil 'Available')) 'a traversal attempt resolves to no bank'
 
 # ---- 4. search ------------------------------------------------------------
