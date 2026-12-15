@@ -12,8 +12,8 @@
 # Run through tools/run-harness.ps1, never directly - it writes the real
 # selection file and the wrapper snapshots it.
 $ErrorActionPreference = 'Stop'
-$MemoQPath = 'C:\Program Files\memoQ\memoQ-12'
-$PluginDll = 'D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll'
+$MemoQPath = $env:SV_MEMOQ_PATH
+$PluginDll = "$PSScriptRoot\..\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll"
 
 $script:probed = @{}
 [AppDomain]::CurrentDomain.add_AssemblyResolve([System.ResolveEventHandler] {
@@ -40,6 +40,12 @@ function Check([string]$name, [bool]$ok, [string]$detail = '') {
 }
 
 $db    = $plugin.GetType('Supervertaler.MemoQ.Core.TermbaseDb')
+
+# The real shared database, read-only: what this checks is the user's live
+# termbases (it names none of them). The data folder is a temporary one under
+# run-harness, so it is named explicitly, and run-harness checks the real
+# folder is unchanged afterwards.
+$db.GetField('PathOverride', [Reflection.BindingFlags]'NonPublic,Static').SetValue($null, (Join-Path $env:SV_REAL_DATA 'resources\supervertaler.db'))
 
 # TermsIn has two overloads now - one that turns a reversed termbase round for
 # the job, one that does not. Pick the plain one by its parameter count; by name

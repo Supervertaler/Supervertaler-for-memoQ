@@ -21,7 +21,7 @@
 # tags as SegmentBuilder's do, and what the grid shows. That is the live check.
 param(
     [string]$Root = (Split-Path $PSScriptRoot -Parent),
-    [string]$MemoQPath = 'C:\Program Files\memoQ\memoQ-12'
+    [string]$MemoQPath = $env:SV_MEMOQ_PATH
 )
 $ErrorActionPreference = 'Stop'
 if (-not $env:SUPERVERTALER_HARNESS) { throw 'Run this through tools\run-harness.ps1: it builds an engine, which would otherwise seed the real shared settings.' }

@@ -20,7 +20,7 @@
 #   powershell -NoProfile -File tools\run-harness.ps1 -Harness tools\multi-document-test.ps1
 param(
     [string]$Root = (Split-Path $PSScriptRoot -Parent),
-    [string]$MemoQPath = 'C:\Program Files\memoQ\memoQ-12',
+    [string]$MemoQPath = $env:SV_MEMOQ_PATH,
     # Another build to test, such as the one before a fix. run-harness.ps1 passes
     # no arguments on, so it can also come from SV_TEST_PLUGIN_DLL.
     [string]$PluginDll = $env:SV_TEST_PLUGIN_DLL

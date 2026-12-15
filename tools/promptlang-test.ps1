@@ -1,8 +1,8 @@
 # A prompt can declare its language pair, it round-trips, and a mismatch is
 # reported the way the glossary's is.
 $ErrorActionPreference = 'Stop'
-$MemoQPath = 'C:\Program Files\memoQ\memoQ-12'
-$PluginDll = 'D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll'
+$MemoQPath = $env:SV_MEMOQ_PATH
+$PluginDll = "$PSScriptRoot\..\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll"
 
 $script:probed = @{}
 [AppDomain]::CurrentDomain.add_AssemblyResolve([System.ResolveEventHandler] {
@@ -21,9 +21,11 @@ $plugin = [Reflection.Assembly]::LoadFrom($PluginDll)
 $PublicStatic = [Reflection.BindingFlags]'Public,Static'
 
 # ---- 1. the frontmatter round-trips --------------------------------------
-# PromptLibrary reads the real folder and takes no root argument, so the test
-# writes a throwaway prompt there and removes it again, as bridge-test does.
-$libRoot = 'D:\Supervertaler\prompt_library\Translate'
+# PromptLibrary reads the data folder's library and takes no root argument, so
+# the test writes a throwaway prompt there and removes it again. Under
+# run-harness that is the temporary data folder.
+$libRoot = Join-Path ([string]$plugin.GetType('Supervertaler.Core.SupervertalerPaths').GetProperty('PromptLibraryDir').GetValue($null)) 'Translate'
+New-Item -ItemType Directory -Force -Path $libRoot | Out-Null
 $file = Join-Path $libRoot 'zz-direction-roundtrip-test.md'
 try {
     @(

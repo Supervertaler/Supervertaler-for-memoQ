@@ -9,12 +9,15 @@
 # unchanged at the end, because "the test wrote into the real database" is the
 # one outcome worse than the test failing.
 #
-# Run through tools/run-harness.ps1: TermbaseSelection.Forget writes the real
-# selection file, and the wrapper snapshots it.
+# Run through tools/run-harness.ps1: TermbaseSelection.Forget writes the
+# selection file, which there is in a temporary data folder. The live database
+# is the one file read from the real data folder (read-only, as above; it is
+# too large to copy for every run), and run-harness checks that folder is
+# unchanged afterwards.
 $ErrorActionPreference = 'Stop'
-$MemoQPath = 'C:\Program Files\memoQ\memoQ-12'
-$PluginDll = 'D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll'
-$LiveDb    = 'D:\Supervertaler\resources\supervertaler.db'
+$MemoQPath = $env:SV_MEMOQ_PATH
+$PluginDll = "$PSScriptRoot\..\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll"
+$LiveDb    = "$env:SV_REAL_DATA\resources\supervertaler.db"
 $Scratch   = Join-Path $env:TEMP 'supervertaler-writer-test'
 
 $script:probed = @{}

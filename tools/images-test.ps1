@@ -9,9 +9,9 @@
 # The dialog is probed shown, off-screen: Control.Visible is effective
 # visibility and reads false on a form that was never shown.
 $ErrorActionPreference = 'Stop'
-$MemoQPath = 'C:\Program Files\memoQ\memoQ-12'
-$PluginDll = 'D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll'
-$EditorExe = 'D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ\src\Supervertaler.PromptEditor\bin\Release\Supervertaler.PromptEditor.exe'
+$MemoQPath = $env:SV_MEMOQ_PATH
+$PluginDll = "$PSScriptRoot\..\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll"
+$EditorExe = "$PSScriptRoot\..\src\Supervertaler.PromptEditor\bin\Release\Supervertaler.PromptEditor.exe"
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -108,7 +108,10 @@ Check ((Resolve $key $null) -eq $docxPath) 'no recorded path at all: the located
 Check ((Resolve $other $deadPath) -eq $null) 'nothing located and a dead path: null, not the dead path'
 Check ((Resolve $other $null) -eq $null) 'nothing at all: null'
 
-$store = Join-Path (Join-Path $env:LOCALAPPDATA 'Supervertaler.memoQ') 'document-files.txt'
+# Beside shared.txt, wherever SharedSettings puts it (a temporary folder under
+# run-harness).
+$settingsDir = [string]$plugin.GetType('Supervertaler.MemoQ.Core.SharedSettings').GetProperty('Directory', [Reflection.BindingFlags]'NonPublic,Static').GetValue($null)
+$store = Join-Path $settingsDir 'document-files.txt'
 $text = [IO.File]::ReadAllText($store)
 Check ($text.StartsWith('#')) 'the file opens with the comment that says what it is'
 Check ($text.Contains("$key=$docxPath")) 'one key=path line per document'

@@ -17,7 +17,7 @@
 # are passed in, because memoQ may be running and reading that file. Run it
 # through tools/run-harness.ps1 all the same.
 param(
-    [string]$MemoQPath = 'C:\Program Files\memoQ\memoQ-12',
+    [string]$MemoQPath = $env:SV_MEMOQ_PATH,
     [string]$PluginDll = "$PSScriptRoot\..\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll"
 )
 $ErrorActionPreference = 'Stop'

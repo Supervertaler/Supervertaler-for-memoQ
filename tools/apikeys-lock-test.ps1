@@ -31,7 +31,7 @@
 # tools\run-harness.ps1 works too. Section 8 is skipped while memoQ is running.
 param(
     [string]$Root = (Split-Path $PSScriptRoot -Parent),
-    [string]$MemoQPath = 'C:\Program Files\memoQ\memoQ-12',
+    [string]$MemoQPath = $env:SV_MEMOQ_PATH,
     [string]$Config = 'Release'
 )
 $ErrorActionPreference = 'Stop'

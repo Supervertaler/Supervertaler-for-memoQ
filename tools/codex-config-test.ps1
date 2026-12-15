@@ -10,7 +10,7 @@
 # only, with strings made up on the spot. It loads the editor rather than the
 # plugin, starts no bridge and is safe to run with memoQ open.
 $ErrorActionPreference = 'Stop'
-$EditorExe = 'D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ\src\Supervertaler.PromptEditor\bin\Release\Supervertaler.PromptEditor.exe'
+$EditorExe = "$PSScriptRoot\..\src\Supervertaler.PromptEditor\bin\Release\Supervertaler.PromptEditor.exe"
 
 Add-Type -AssemblyName System.Windows.Forms | Out-Null
 $asm = [Reflection.Assembly]::LoadFrom($EditorExe)
@@ -74,7 +74,7 @@ command = 'C:\tools\other.exe'
 # Supervertaler for Trados - live connection to the open Studio session.
 [mcp_servers.supervertaler]
 type = "stdio"
-command = 'D:\Supervertaler\trados\mcp\SupervertalerMcpServer.exe'
+command = 'X:\Example\Supervertaler\trados\mcp\SupervertalerMcpServer.exe'
 enabled = true
 
 [some_other_section]
@@ -143,7 +143,7 @@ $optType = $asm.GetType('Supervertaler.Core.ChatGptMcpSetup+Options')
 $trados = [Activator]::CreateInstance($optType)
 $trados.ProductName = 'Trados'
 $trados.BlockName = 'mcp_servers.supervertaler'
-$trados.ServerDir = 'D:\Supervertaler\trados\mcp'
+$trados.ServerDir = 'X:\Example\Supervertaler\trados\mcp'
 $trados.Environment = $null
 $trados.BlockComment = '# Supervertaler for Trados.'
 

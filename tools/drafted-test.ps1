@@ -9,8 +9,8 @@
 # a prompt saved as drafted must load as drafted, and a hand-written one must
 # never come back claiming otherwise.
 $ErrorActionPreference = 'Stop'
-$MemoQPath = 'C:\Program Files\memoQ\memoQ-12'
-$Root      = 'D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ'
+$MemoQPath = $env:SV_MEMOQ_PATH
+$Root      = (Split-Path $PSScriptRoot -Parent)
 $PluginDll = "$Root\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll"
 
 $script:probed = @{}

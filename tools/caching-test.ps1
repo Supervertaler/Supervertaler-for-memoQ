@@ -8,7 +8,7 @@
 # Nothing fails, nothing looks wrong, the bill is just four to ten times what it
 # should be. Hence a test.
 $ErrorActionPreference = 'Stop'
-$MemoQPath = 'C:\Program Files\memoQ\memoQ-12'
+$MemoQPath = $env:SV_MEMOQ_PATH
 $Root      = Split-Path -Parent $PSScriptRoot
 $PluginDll = "$Root\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll"
 
@@ -97,7 +97,7 @@ Check ($usrA -notmatch 'Source segment:') 'and the single-segment trailer is sti
 # from one segment to the next - so two different segments, with different
 # project metadata, must build byte-identical system prompts.
 $common = [AppDomain]::CurrentDomain.GetAssemblies() | Where-Object { $_.GetName().Name -eq 'MemoQ.Addins.Common' } | Select-Object -First 1
-if ($null -eq $common) { $common = [Reflection.Assembly]::LoadFrom('C:\Program Files\memoQ\memoQ-12\MemoQ.Addins.Common.dll') }
+if ($null -eq $common) { $common = [Reflection.Assembly]::LoadFrom("$env:SV_MEMOQ_PATH\MemoQ.Addins.Common.dll") }
 $segB    = $common.GetType('MemoQ.Addins.Common.DataStructures.SegmentBuilder')
 $bundleT = $mt.GetType('MemoQ.MTInterfaces.TranslationBundle')
 

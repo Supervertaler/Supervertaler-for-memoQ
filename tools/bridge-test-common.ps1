@@ -20,7 +20,7 @@ if (-not $env:SUPERVERTALER_HARNESS) {
     exit 2
 }
 
-$MemoQPath = 'C:\Program Files\memoQ\memoQ-12'
+$MemoQPath = $env:SV_MEMOQ_PATH
 $PluginDll = Join-Path $PSScriptRoot '..\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll'
 
 $script:probed = @{}

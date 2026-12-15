@@ -5,7 +5,7 @@
 # a harness, and the payload builders are called directly. Run through
 # tools/run-harness.ps1, which restores shared.txt afterwards.
 $ErrorActionPreference = 'Stop'
-$MemoQPath = 'C:\Program Files\memoQ\memoQ-12'
+$MemoQPath = $env:SV_MEMOQ_PATH
 $script:probed = @{}
 [AppDomain]::CurrentDomain.add_AssemblyResolve([System.ResolveEventHandler] {
     param($s, $e)

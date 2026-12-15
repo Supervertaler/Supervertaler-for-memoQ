@@ -20,7 +20,7 @@
 # The key handling itself - unreadable keys, the sync, the dialogs - is
 # tools\apikeys-lock-test.ps1.
 $ErrorActionPreference = 'Stop'
-$MemoQPath = 'C:\Program Files\memoQ\memoQ-12'
+$MemoQPath = $env:SV_MEMOQ_PATH
 # Its own checkout, so a worktree's run tests that worktree's build.
 $PluginDll = "$PSScriptRoot\..\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll"
 

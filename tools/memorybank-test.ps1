@@ -10,7 +10,7 @@
 # Writes are confined to fabricated project GUIDs, and run-harness.ps1
 # snapshots the two files this touches regardless.
 $ErrorActionPreference = 'Stop'
-$MemoQPath = 'C:\Program Files\memoQ\memoQ-12'
+$MemoQPath = $env:SV_MEMOQ_PATH
 $Root      = Split-Path -Parent $PSScriptRoot
 $PluginDll = "$Root\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll"
 

@@ -13,7 +13,7 @@
 # Everything happens under temp data folders, set in-process. The
 # translator's own banks are never read or written.
 $ErrorActionPreference = 'Stop'
-$EditorExe = 'D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ\src\Supervertaler.PromptEditor\bin\Release\Supervertaler.PromptEditor.exe'
+$EditorExe = "$PSScriptRoot\..\src\Supervertaler.PromptEditor\bin\Release\Supervertaler.PromptEditor.exe"
 
 $editor = [Reflection.Assembly]::LoadFrom($EditorExe)
 $Static = [Reflection.BindingFlags]'Public,NonPublic,Static'
@@ -145,7 +145,9 @@ try {
         Check (-not (Test-Path (Join-Path $base2 'memory-banks\_shared'))) 'and under a harness the start-up call makes nothing'
     }
     finally {
-        $paths.GetMethod('Reset', $Static).Invoke($null, @()) | Out-Null
+        # Back to run-harness's temporary folder; Reset would re-read config.json
+    # and point at the real one.
+    $paths.GetMethod('Set', $Static).Invoke($null, [object[]]@([string]$env:SV_TEST_DATA)) | Out-Null
     }
 
     # ---- 6. New memory bank keeps the name -----------------------------------

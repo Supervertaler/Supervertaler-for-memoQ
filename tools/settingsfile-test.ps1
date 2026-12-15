@@ -10,8 +10,8 @@
 #
 # Runs in a temporary folder. Never touches the real settings.
 $ErrorActionPreference = 'Stop'
-$MemoQPath = 'C:\Program Files\memoQ\memoQ-12'
-$PluginDll = 'D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll'
+$MemoQPath = $env:SV_MEMOQ_PATH
+$PluginDll = "$PSScriptRoot\..\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll"
 
 $plugin = [Reflection.Assembly]::LoadFrom($PluginDll)
 $B = [Reflection.BindingFlags]'Public,NonPublic,Static'

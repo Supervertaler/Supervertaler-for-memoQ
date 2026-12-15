@@ -12,7 +12,7 @@
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
-$memoq = 'C:\Program Files\memoQ\memoQ-12'
+$memoq = $env:SV_MEMOQ_PATH
 $script:probed = @{}
 [AppDomain]::CurrentDomain.add_AssemblyResolve([System.ResolveEventHandler] {
     param($s, $e)

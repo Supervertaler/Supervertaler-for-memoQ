@@ -19,7 +19,7 @@
 # skipped otherwise. Run through run-harness.ps1: fetching a model list writes
 # the cache that wrapper restores.
 $ErrorActionPreference = 'Stop'
-$MemoQPath = 'C:\Program Files\memoQ\memoQ-12'
+$MemoQPath = $env:SV_MEMOQ_PATH
 $PluginDll = "$(Split-Path -Parent $PSScriptRoot)\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll"
 
 # Compiled, not a scriptblock: the plugin's tasks finish on pool threads, and a

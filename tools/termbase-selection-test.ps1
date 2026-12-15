@@ -1,12 +1,12 @@
 # Which termbases memoQ uses, and how - the store, not the database.
 #
-# This writes D:\Supervertaler\memoq\termbases.txt for real, which is the user's
-# own choice of terminology. run-harness.ps1 snapshots and restores it; do not
-# run this directly.
+# This writes memoq\termbases.txt in the data folder, which in real use is the
+# user's own choice of terminology. run-harness.ps1 points the data folder at a
+# temporary one; do not run this directly.
 $ErrorActionPreference = 'Stop'
-$MemoQPath = 'C:\Program Files\memoQ\memoQ-12'
-$PluginDll = 'D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll'
-$TermsDll = 'D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ\src\Supervertaler.MemoQ.Terms\bin\Release\Supervertaler.MemoQ.Terms.dll'
+$MemoQPath = $env:SV_MEMOQ_PATH
+$PluginDll = "$PSScriptRoot\..\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll"
+$TermsDll = "$PSScriptRoot\..\src\Supervertaler.MemoQ.Terms\bin\Release\Supervertaler.MemoQ.Terms.dll"
 
 $script:probed = @{}
 [AppDomain]::CurrentDomain.add_AssemblyResolve([System.ResolveEventHandler] {

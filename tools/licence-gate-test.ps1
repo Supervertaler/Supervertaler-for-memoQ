@@ -15,7 +15,7 @@
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
-$memoq = 'C:\Program Files\memoQ\memoQ-12'
+$memoq = $env:SV_MEMOQ_PATH
 $inFlight = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 [AppDomain]::CurrentDomain.add_AssemblyResolve({
     param($sender, $eventArgs)
@@ -28,7 +28,7 @@ $inFlight = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal
     } finally { [void]$inFlight.Remove($name) }
 })
 
-$Repo = 'D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ'
+$Repo = (Split-Path $PSScriptRoot -Parent)
 $asm = [Reflection.Assembly]::LoadFrom((Join-Path $Repo 'src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll'))
 $Static = [Reflection.BindingFlags]'Public,NonPublic,Static'
 
@@ -83,7 +83,7 @@ Check (-not (Closed ''))                  'an empty path is not treated as a too
 # ---- 3. a harness never touches the real licence --------------------------
 # Run through run-harness.ps1, so SUPERVERTALER_HARNESS is set. The licence
 # file and the trial anchor must be exactly as they were afterwards.
-$file = 'D:\Supervertaler\licence\licence.json'
+$file = "$env:SV_REAL_DATA\licence\licence.json"
 $before = if (Test-Path $file) { [IO.File]::ReadAllBytes($file) } else { $null }
 $anchorBefore = (Get-ItemProperty -Path 'HKCU:\Software\Supervertaler' -Name 'ts' -ErrorAction SilentlyContinue).ts
 

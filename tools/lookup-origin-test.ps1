@@ -19,7 +19,7 @@
 $ErrorActionPreference = 'Stop'
 if (Get-Process memoQ -ErrorAction SilentlyContinue) { throw 'memoQ is running: this harness starts its own bridge and must not compete with the live one. Close memoQ first.' }
 if (Get-Process Supervertaler.MemoQ.Preview -ErrorAction SilentlyContinue) { throw 'The Supervertaler preview tool is running (an orphan if memoQ is closed): it would connect to this harness bridge and eat its commands. Stop it from the tray, or: taskkill /IM Supervertaler.MemoQ.Preview.exe /F' }
-$MemoQPath = 'C:\Program Files\memoQ\memoQ-12'
+$MemoQPath = $env:SV_MEMOQ_PATH
 # Its own checkout, so a worktree's run tests that worktree's source and build.
 $Root = Split-Path $PSScriptRoot -Parent
 $Bin = "$Root\src"
@@ -215,7 +215,7 @@ foreach ($pair in @(@{ m = $mMeta; name = 'with metadata (what memoQ calls)' }, 
 # A grid lookup in bridge mode is still visible to Claude: the row is captured
 # into the store even though the model translates it.
 Start-Sleep -Milliseconds 300
-$hs = Get-Content 'D:\Supervertaler\memoq\runtime\bridge.json' -Raw | ConvertFrom-Json
+$hs = Get-Content "$env:SV_TEST_DATA\memoq\runtime\bridge.json" -Raw | ConvertFrom-Json
 $segs = Invoke-RestMethod -Uri "http://127.0.0.1:$($hs.port)/v1/segments" -Headers @{ Authorization = "Bearer $($hs.token)" } -Method Get
 $sources = @($segs.segments | ForEach-Object { $_.source })
 Write-Host "   (capture store answers with: $($sources -join ' | '))"

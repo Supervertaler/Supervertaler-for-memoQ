@@ -9,8 +9,8 @@
 # Nothing here reads or writes config.json. A fallback is simulated by setting
 # core's cached decision in this process only, then put back.
 $ErrorActionPreference = 'Stop'
-$MemoQPath = 'C:\Program Files\memoQ\memoQ-12'
-$PluginDll = 'D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll'
+$MemoQPath = $env:SV_MEMOQ_PATH
+$PluginDll = "$PSScriptRoot\..\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll"
 
 $script:probed = @{}
 [AppDomain]::CurrentDomain.add_AssemblyResolve([System.ResolveEventHandler] {
@@ -106,7 +106,7 @@ Check ($def.Invoke($null, @($anthropic)) -eq 'claude-sonnet-5-5') "Anthropic's d
 Check ($def.Invoke($null, @($google)) -eq @($curated.Invoke($null, @($google)))[0].Id) "a provider with no named default keeps its first entry"
 
 foreach ($form in 'Supervertaler.MemoQ\Settings\OptionsForm.cs', 'Supervertaler.PromptEditor\SettingsForm.cs') {
-    $src = Get-Content "D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ\src\$form" -Raw
+    $src = Get-Content "$PSScriptRoot\..\src\$form" -Raw
     Check ($src -match 'ModelCatalog\.DefaultModelId\(') "$(Split-Path $form -Leaf) selects the provider's default when nothing is configured"
 }
 

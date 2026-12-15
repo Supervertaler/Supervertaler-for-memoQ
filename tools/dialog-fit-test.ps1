@@ -14,7 +14,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
-$memoq = 'C:\Program Files\memoQ\memoQ-12'
+$memoq = $env:SV_MEMOQ_PATH
 $inFlight = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 [AppDomain]::CurrentDomain.add_AssemblyResolve({
     param($sender, $eventArgs)
@@ -27,7 +27,7 @@ $inFlight = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal
     } finally { [void]$inFlight.Remove($name) }
 })
 
-$exe = 'D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ\src\Supervertaler.PromptEditor\bin\Release\Supervertaler.PromptEditor.exe'
+$exe = "$PSScriptRoot\..\src\Supervertaler.PromptEditor\bin\Release\Supervertaler.PromptEditor.exe"
 $asm = [Reflection.Assembly]::LoadFrom($exe)
 $B = [Reflection.BindingFlags]'Public,NonPublic,Instance'
 
@@ -402,7 +402,7 @@ foreach ($case in @(
 # ---- the quick-add dialog -------------------------------------------------
 # In the plugin assembly rather than the editor, which is why this test did not
 # cover it and why a button shipped sitting on top of a text box.
-$plugin = [Reflection.Assembly]::LoadFrom('D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll')
+$plugin = [Reflection.Assembly]::LoadFrom("$PSScriptRoot\..\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll")
 $qa = $plugin.GetType('Supervertaler.MemoQ.Core.QuickAddForm')
 $qaCtor = @($qa.GetConstructors([Reflection.BindingFlags]'Public,NonPublic,Instance')) |
           Where-Object { $_.GetParameters().Count -eq 6 }
@@ -465,7 +465,7 @@ $real = @(
     'A-strip.txt_eng-GB.mqxlz: 7 MT marks removed (Supervertaler: 7).',
     'B-fill.txt_eng-GB.mqxlz: no MT marks in it, so nothing was written.',
     '',
-    'The clean copy is in D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ\tools\mt-mark-test\exports\Clean.',
+    'The clean copy is in D:\Jobs\PROJ-001\Translations\Acme\patent-application-second-draft\exports\Clean.',
     '',
     'To put the clean document back into memoQ, straight after exporting:',
     '1. In Project home > Translations, select the document and remove it from the project.',

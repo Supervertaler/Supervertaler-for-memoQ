@@ -7,7 +7,7 @@
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
-$memoq = 'C:\Program Files\memoQ\memoQ-12'
+$memoq = $env:SV_MEMOQ_PATH
 $script:probed = @{}
 [AppDomain]::CurrentDomain.add_AssemblyResolve([System.ResolveEventHandler] {
     param($s, $e)
@@ -110,7 +110,9 @@ try {
 finally {
     $env:SUPERVERTALER_HARNESS = $savedFlag
     $paths.GetMethod('ClearProduct', $Static).Invoke($null, @())
-    $paths.GetMethod('Reset', $Static).Invoke($null, @())
+    # Back to run-harness's temporary folder; Reset would re-read config.json
+    # and point at the real one.
+    $paths.GetMethod('Set', $Static).Invoke($null, [object[]]@([string]$env:SV_TEST_DATA))
     Remove-Item -Recurse -Force $temp -ErrorAction SilentlyContinue
 }
 

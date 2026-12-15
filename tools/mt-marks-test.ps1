@@ -11,10 +11,10 @@
 # Every case is built in a temp folder. The one real memoQ export,
 # fixtures\memoq-export-with-mt.mqxlz, holds test sentences only.
 $ErrorActionPreference = 'Stop'
-$EditorExe = 'D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ\src\Supervertaler.PromptEditor\bin\Release\Supervertaler.PromptEditor.exe'
+$EditorExe = "$PSScriptRoot\..\src\Supervertaler.PromptEditor\bin\Release\Supervertaler.PromptEditor.exe"
 $Fixture = Join-Path $PSScriptRoot 'fixtures\memoq-export-with-mt.mqxlz'
 # memoQ's own zip reader: the check that matters is whether memoQ can read the copy.
-$SharpZip = 'C:\Program Files\memoQ\memoQ-12\ICSharpCode.SharpZipLib.dll'
+$SharpZip = "$env:SV_MEMOQ_PATH\ICSharpCode.SharpZipLib.dll"
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.IO.Compression

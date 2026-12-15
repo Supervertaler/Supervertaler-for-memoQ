@@ -16,7 +16,7 @@ param(
     [string]$Root = (Split-Path -Parent $PSScriptRoot)
 )
 $ErrorActionPreference = 'Stop'
-$MemoQPath = 'C:\Program Files\memoQ\memoQ-12'
+$MemoQPath = $env:SV_MEMOQ_PATH
 $EditorExe = Join-Path $Root 'src\Supervertaler.PromptEditor\bin\Release\Supervertaler.PromptEditor.exe'
 # Another build of the editor, for when bin\Release is in use (someone is trying it out).
 if ($env:SV_CHAT_TEST_EXE) { $EditorExe = $env:SV_CHAT_TEST_EXE }
@@ -105,7 +105,7 @@ $editor = [Reflection.Assembly]::LoadFrom($EditorExe)
 $Static = [Reflection.BindingFlags]'Public,NonPublic,Static'
 $Inst = [Reflection.BindingFlags]'Public,NonPublic,Instance'
 
-$realChats = 'D:\Supervertaler\memoq\chats'
+$realChats = "$env:SV_REAL_DATA\memoq\chats"
 $realChatsBefore = Test-Path $realChats
 
 # ---- own data folder and own settings ---------------------------------------

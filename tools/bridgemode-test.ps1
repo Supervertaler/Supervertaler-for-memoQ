@@ -1,8 +1,8 @@
 $ErrorActionPreference = 'Stop'
 if (Get-Process memoQ -ErrorAction SilentlyContinue) { throw 'memoQ is running: this harness starts its own bridge and must not compete with the live one. Close memoQ first.' }
 if (Get-Process Supervertaler.MemoQ.Preview -ErrorAction SilentlyContinue) { throw 'The Supervertaler preview tool is running (an orphan if memoQ is closed): it would connect to this harness bridge and eat its commands. Stop it from the tray, or: taskkill /IM Supervertaler.MemoQ.Preview.exe /F' }
-$MemoQPath = 'C:\Program Files\memoQ\memoQ-12'
-$Bin = 'D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ\src'
+$MemoQPath = $env:SV_MEMOQ_PATH
+$Bin = "$PSScriptRoot\..\src"
 
 # The resolver is compiled C#, not a scriptblock. This harness talks to the
 # plugin's bridge over HTTP, and the bridge answers on thread-pool threads; an
@@ -92,7 +92,7 @@ $m3 = $lookup.GetType().GetMethod('TranslateCorrectSegment', [Type[]]@($segT, $s
 $mArr = $lookup.GetType().GetMethod('TranslateCorrectSegment', [Type[]]@($segT.MakeArrayType(), $segT.MakeArrayType(), $segT.MakeArrayType()))
 
 Start-Sleep -Milliseconds 500
-$hs = Get-Content 'D:\Supervertaler\memoq\runtime\bridge.json' -Raw | ConvertFrom-Json
+$hs = Get-Content "$env:SV_TEST_DATA\memoq\runtime\bridge.json" -Raw | ConvertFrom-Json
 $base = "http://127.0.0.1:$($hs.port)"; $auth = @{ Authorization = "Bearer $($hs.token)" }
 function GET($p) { Invoke-RestMethod -Uri "$base$p" -Headers $auth -Method Get }
 function POST($p, $o) { Invoke-RestMethod -Uri "$base$p" -Headers $auth -Method Post -Body ($o | ConvertTo-Json -Depth 5) -ContentType 'application/json' }

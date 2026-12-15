@@ -7,8 +7,8 @@
 # model; and that a corrupt or half-written cache file degrades to a shorter
 # list rather than an exception inside a form's constructor.
 $ErrorActionPreference = 'Stop'
-$MemoQPath = 'C:\Program Files\memoQ\memoQ-12'
-$PluginDll = 'D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll'
+$MemoQPath = $env:SV_MEMOQ_PATH
+$PluginDll = "$PSScriptRoot\..\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll"
 
 $script:probed = @{}
 [AppDomain]::CurrentDomain.add_AssemblyResolve([System.ResolveEventHandler] {
@@ -242,7 +242,7 @@ try {
 }
 finally { $options.Dispose() }
 
-$editorExe = 'D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ\src\Supervertaler.PromptEditor\bin\Release\Supervertaler.PromptEditor.exe'
+$editorExe = "$PSScriptRoot\..\src\Supervertaler.PromptEditor\bin\Release\Supervertaler.PromptEditor.exe"
 $editor = [Reflection.Assembly]::LoadFrom($editorExe)
 $settingsFormT = $editor.GetType('Supervertaler.PromptEditor.SettingsForm')
 $settingsForm = [Activator]::CreateInstance($settingsFormT, $Ctor, $null, @(), $null)

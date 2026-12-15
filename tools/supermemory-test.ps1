@@ -1,14 +1,16 @@
 # The memory banks, read the way an MCP client will read them.
 #
-# Read-only throughout: this exercises the three bridge endpoints against the
-# real memory-banks folder, because the thing most worth checking is not that
-# the code runs but that it says something TRUE about a bank that exists - and
-# specifically that it never quietly substitutes one bank for another. A wrong
+# This exercises the three bridge endpoints against a memory-banks folder laid
+# out as the real one is (a bank, _shared, the deletion folder, Obsidian's
+# state), written into run-harness's temporary data folder, because the thing
+# most worth checking is not that the code runs but that it says something TRUE
+# about a bank that exists - and specifically that it never quietly
+# substitutes one bank for another. A wrong
 # bank supplies one client's terminology to another client's job and reads
 # exactly like a right one.
 $ErrorActionPreference = 'Stop'
-$MemoQPath = 'C:\Program Files\memoQ\memoQ-12'
-$PluginDll = 'D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll'
+$MemoQPath = $env:SV_MEMOQ_PATH
+$PluginDll = "$PSScriptRoot\..\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll"
 
 $script:probed = @{}
 [AppDomain]::CurrentDomain.add_AssemblyResolve([System.ResolveEventHandler] {
@@ -28,6 +30,22 @@ $Static = [Reflection.BindingFlags]'Public,NonPublic,Static'
 
 $sm = $plugin.GetType('Supervertaler.MemoQ.Core.SuperMemory')
 $banksType = $plugin.GetType('Supervertaler.Core.MemoryBanks')
+
+# ---- 0. the banks, in the temporary data folder --------------------------
+$banksRoot = [string]$plugin.GetType('Supervertaler.Core.SupervertalerPaths').GetProperty('MemoryBanksDir', $Static).GetValue($null)
+if (-not $banksRoot.StartsWith($env:SV_TEST_DATA, [StringComparison]::OrdinalIgnoreCase)) {
+    throw "The memory banks are not in the temporary data folder ($banksRoot): run through tools\run-harness.ps1."
+}
+function Write-BankFile([string]$relative, [string[]]$lines) {
+    $path = Join-Path $banksRoot $relative
+    New-Item -ItemType Directory -Force -Path (Split-Path $path) | Out-Null
+    [IO.File]::WriteAllText($path, ($lines -join "`r`n"), (New-Object Text.UTF8Encoding($false)))
+}
+Write-BankFile 'acme-001\brief.md' @('# Brief', '', 'Patent work for the client Acme, Dutch into English.')
+Write-BankFile 'acme-001\terminology.md' @('# Terminology', '', '| Source | Target | Notes |', '|---|---|---|', '| inrichting | device | not "apparatus" |', '| omvattende | comprising | the open claim term |')
+Write-BankFile '_shared\style.md' @('# Style', '', 'British spelling throughout; the serial comma is not used.')
+Write-BankFile '_to_delete\old.md' @('# Old', '', 'Waiting to be deleted.')
+Write-BankFile '.obsidian\app.json' @('{}')
 
 $fails = 0
 function Check($ok, $label) {

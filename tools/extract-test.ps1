@@ -1,7 +1,7 @@
 # The glossary extractor against both table shapes, including the real prompt.
 $ErrorActionPreference = 'Stop'
-$MemoQPath = 'C:\Program Files\memoQ\memoQ-12'
-$PluginDll = 'D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll'
+$MemoQPath = $env:SV_MEMOQ_PATH
+$PluginDll = "$PSScriptRoot\..\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll"
 
 $script:probed = @{}
 [AppDomain]::CurrentDomain.add_AssemblyResolve([System.ResolveEventHandler] {
@@ -71,7 +71,7 @@ $d = Extract $headings
 Write-Host "$(if ($d.Count -eq 0) {'PASS'} else {'FAIL'}) a table whose header names no source/target column is skipped: $($d.Count) entries"
 
 # ---- 5. the real prompt ---------------------------------------------------
-$real = 'D:\Supervertaler\prompt_library\Translate\ACME (PROJ-033-NL-WO) v2.md'
+$real = "$env:SV_REAL_DATA\prompt_library\Translate\ACME (PROJ-033-NL-WO) v2.md"
 if (Test-Path $real) {
     $e = Extract ([IO.File]::ReadAllText($real))
     $ePreferred = @($e | Where-Object { -not (Field $_ 'Forbidden') }).Count
