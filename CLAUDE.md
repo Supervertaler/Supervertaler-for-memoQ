@@ -418,7 +418,8 @@ attached, by name.
   in 12. It made every request throw MissingFieldException in 11, and it is now looked
   up by name (PromptBuilder.ForbiddenTermKind). **Anything new from memoQ's interfaces
   must be treated the same way.** Check with
-  `tools/smoketest.ps1 -MemoQPath 'C:\Program Files\memoQ\memoQ-11'`, then use it live.
+  `tools/run-harness.ps1 -Harness tools/smoketest.ps1 -MemoQPath 'C:\Program Files\memoQ\memoQ-11'`,
+  then use it live.
   memoQ 11 also lacks Microsoft.Data.Sqlite (see "Dependencies").
 - Build: `bash build.sh` (build → smoke test → deploy).
 - No NuGet packages, deliberately — see "Dependencies" below.
@@ -491,6 +492,23 @@ Both are off when `SUPERVERTALER_HARNESS` is set, which the wrapper and
 `build.sh` (whose smoke test also builds an engine) both do. The wrapper still
 snapshots and restores both files as well. Check `shared.txt` after any run that
 skipped it.
+
+**Since 2026-12-15 no harness touches the real data folder** (it used to, on the
+Dell's hardcoded `D:\Supervertaler`, and on the ThinkPad nothing protected it).
+`run-harness.ps1` starts `harness-host.ps1`, which loads this checkout's build,
+points every copy of core's `SupervertalerPaths` (plugin, Terms, editor) and
+`SharedSettings` at temporary folders, and only then runs the harness in the
+same process, so the harness's own `LoadFrom` gets the redirected assemblies.
+The wrapper lists the real data folder (from `config.json`, as core finds it)
+before and after, hashes the list of paths, sizes and write times, and exits
+99 naming the files if it changed; it refuses (98) while memoQ is open, since
+memoQ writing there would trip the check. Harnesses get their paths from it:
+`SV_REPO`, `SV_MEMOQ_PATH` (newest `memoQ-NN`), `SV_TEST_DATA`,
+`SV_TEST_SETTINGS`, and `SV_REAL_DATA` for reading only. Find the build with
+`$PSScriptRoot\..`, never a drive letter. A harness must not call
+`SupervertalerPaths.Reset()` (it re-reads `config.json`); `Set` it back to
+`$env:SV_TEST_DATA` instead. `build.sh`'s smoke test runs through the wrapper
+too.
 
 ## Local models (Ollama, OpenAI-compatible), added 2026-10-12
 

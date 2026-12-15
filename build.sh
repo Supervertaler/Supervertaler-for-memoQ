@@ -199,14 +199,17 @@ done
 
 # --- smoke test -------------------------------------------------------------
 # The smoke test builds an engine, which seeds the shared settings file from the
-# defaults object it was handed. Left alone that silently replaces the user's
-# real settings, because seeding only ever fills gaps.
-export SUPERVERTALER_HARNESS=1
+# defaults object it was handed, and its Initialize starts the bridge, which
+# writes memoq/runtime/bridge.json in the data folder. So it runs through
+# run-harness.ps1 like every harness: a temporary data and settings folder,
+# SUPERVERTALER_HARNESS set, and a check that the real data folder is
+# unchanged afterwards (exit 99 if it is not). memoQ must be closed.
 # Catches the silent failure mode: memoQ lists nothing and says nothing when a
 # plugin type cannot be discovered or constructed.
 echo
 powershell.exe -NoProfile -ExecutionPolicy Bypass \
-    -File "$(cygpath -w "$ROOT/tools/smoketest.ps1")" \
+    -File "$(cygpath -w "$ROOT/tools/run-harness.ps1")" \
+    -Harness "$(cygpath -w "$ROOT/tools/smoketest.ps1")" \
     -MemoQPath "$MEMOQ_WIN" \
     -PluginDll "$(cygpath -w "$OUTPUT")"
 

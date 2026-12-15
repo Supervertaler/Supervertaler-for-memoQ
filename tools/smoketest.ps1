@@ -9,7 +9,7 @@
 #   powershell -ExecutionPolicy Bypass -File tools\smoketest.ps1
 
 param(
-    [string]$MemoQPath = 'C:\Program Files\memoQ\memoQ-12',
+    [string]$MemoQPath = $env:SV_MEMOQ_PATH,
     [string]$PluginDll = "$PSScriptRoot\..\src\Supervertaler.MemoQ\bin\Release\Supervertaler.MemoQ.dll"
 )
 
@@ -18,22 +18,51 @@ $ErrorActionPreference = 'Stop'
 if (-not (Test-Path $PluginDll)) { throw "Plugin not built: $PluginDll" }
 if (-not (Test-Path $MemoQPath)) { throw "memoQ not found: $MemoQPath" }
 
-# Resolve memoQ's assemblies out of its install directory. The guard matters:
-# without it a failed probe recurses until the stack overflows.
-$script:probed = @{}
-[System.AppDomain]::CurrentDomain.add_AssemblyResolve([System.ResolveEventHandler] {
-    param($sender, $e)
-    $name = ($e.Name -split ',')[0]
-    if ($script:probed.ContainsKey($name)) { return $null }
-    $script:probed[$name] = $true
-    foreach ($dir in @($MemoQPath, "$MemoQPath\Addins")) {
-        $candidate = Join-Path $dir "$name.dll"
-        if (Test-Path $candidate) {
-            try { return [System.Reflection.Assembly]::LoadFrom($candidate) } catch { return $null }
-        }
+# Resolve memoQ's assemblies out of its install directory. Compiled C#, not a
+# scriptblock: Initialize starts the plugin's bridge, which loads assemblies on
+# thread-pool threads with no PowerShell runspace, and a scriptblock handler
+# there recurses until the process dies with a StackOverflowException. The
+# per-thread guard stops a failed probe recursing into itself.
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+
+public static class SmokeTestResolver
+{
+    static string[] probe;
+    [ThreadStatic] static HashSet<string> inFlight;
+
+    public static void Attach(string[] dirs)
+    {
+        probe = dirs;
+        AppDomain.CurrentDomain.AssemblyResolve += Resolve;
     }
-    return $null
-})
+
+    static Assembly Resolve(object sender, ResolveEventArgs e)
+    {
+        try
+        {
+            string name = new AssemblyName(e.Name).Name;
+            if (inFlight == null) inFlight = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!inFlight.Add(name)) return null;
+            try
+            {
+                foreach (string dir in probe)
+                {
+                    string candidate = Path.Combine(dir, name + ".dll");
+                    if (File.Exists(candidate)) return Assembly.LoadFrom(candidate);
+                }
+                return null;
+            }
+            finally { inFlight.Remove(name); }
+        }
+        catch { return null; }
+    }
+}
+'@
+[SmokeTestResolver]::Attach([string[]]@($MemoQPath, "$MemoQPath\Addins"))
 
 $mtInterfaces = [System.Reflection.Assembly]::LoadFrom("$MemoQPath\MemoQ.MTInterfaces.dll")
 $addinsCommon = [System.Reflection.Assembly]::LoadFrom("$MemoQPath\MemoQ.Addins.Common.dll")
