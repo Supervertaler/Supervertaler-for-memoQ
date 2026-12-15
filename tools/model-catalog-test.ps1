@@ -84,7 +84,10 @@ Check ($claude -contains 'claude-fable-5-2') "Fable 5.2 is on the short list"
 Check ($claude -notcontains 'claude-fable-5-1') "Fable 5.1 is gone, superseded"
 Check ($claude -notcontains 'claude-fable-5') "Fable 5 is gone, superseded"
 $gpt = Ids ($curated.Invoke($null, [object[]]@($openai)))
-Check ($gpt -contains 'gpt-6.1-sol') "GPT-6.1 Sol is on the short list"
+Check ($gpt -contains 'gpt-6.2-sol') "GPT-6.2 Sol is on the short list"
+Check ($gpt -contains 'gpt-6.3-astra') "GPT-6.3 Astra is on the short list"
+Check ($gpt -notcontains 'gpt-6.1-sol') "GPT-6.1 Sol is gone, superseded by 6.2 Sol"
+Check ($gpt -notcontains 'gpt-6-astra') "GPT-6 Astra is gone, superseded by 6.3 Astra"
 Check ($gpt -notcontains 'gpt-5.6-sol') "GPT-5.6 Sol is gone, superseded by the GPT-6 tiers"
 Check ($gpt -notcontains 'gpt-5.5') "GPT-5.5 is gone too"
 
@@ -285,7 +288,7 @@ try {
     # is ordered most capable first, which puts the most expensive model on top.
     $defaultOpenAi = $plugin.GetType('Supervertaler.MemoQ.Core.ModelCatalog').GetMethod('DefaultModelId').Invoke($null, @($openai))
     $chosen = $settingsFormT.GetMethod('ChosenModelId', $Instance).Invoke($settingsForm, @())
-    Check ($chosen -eq $defaultOpenAi -and $chosen -eq 'gpt-6.1-sol') "and moves the model to the new provider's default: $chosen"
+    Check ($chosen -eq $defaultOpenAi -and $chosen -eq 'gpt-6.2-sol') "and moves the model to the new provider's default: $chosen"
 
     $providerBox.SelectedItem = $anthropic
     Check ($keyBox.Text -eq 'typed-for-anthropic') "a key typed for a provider comes back on returning to it"

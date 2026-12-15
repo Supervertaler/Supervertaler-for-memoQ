@@ -88,7 +88,7 @@ finally {
     $fContent.SetValue($null, $saved[0]); $fTeam.SetValue($null, $saved[1]); $fProblem.SetValue($null, $saved[2])
 }
 
-# ---- 5. a fresh OpenAI setup lands on GPT-6.1 Sol, not the first entry ------
+# ---- 5. a fresh OpenAI setup lands on GPT-6.2 Sol, not the first entry ------
 $catalog = $plugin.GetType('Supervertaler.MemoQ.Core.ModelCatalog')
 $providers = $plugin.GetType('Supervertaler.MemoQ.Settings.LlmProviders')
 $openAi = $providers.GetField('OpenAI', $B).GetValue($null)
@@ -97,9 +97,13 @@ $def = $catalog.GetMethod('DefaultModelId', $B)
 $curated = $catalog.GetMethod('Curated', $B)
 
 $firstOpenAi = @($curated.Invoke($null, @($openAi)))[0].Id
-Check ($def.Invoke($null, @($openAi)) -eq 'gpt-6.1-sol') "OpenAI's default is GPT-6.1 Sol ($($def.Invoke($null, @($openAi))))"
-Check ($firstOpenAi -ne 'gpt-6.1-sol') "  which is not the list's first entry ($firstOpenAi), so the pickers must ask for it"
-Check ($def.Invoke($null, @($anthropic)) -eq @($curated.Invoke($null, @($anthropic)))[0].Id) "other providers keep their first entry"
+Check ($def.Invoke($null, @($openAi)) -eq 'gpt-6.2-sol') "OpenAI's default is GPT-6.2 Sol ($($def.Invoke($null, @($openAi))))"
+Check ($firstOpenAi -ne 'gpt-6.2-sol') "  which is not the list's first entry ($firstOpenAi), so the pickers must ask for it"
+# Anthropic has a named default too (Sonnet 5.5, where Haiku heads the list);
+# a provider without one keeps its first entry.
+$google = $providers.GetField('Google', $B).GetValue($null)
+Check ($def.Invoke($null, @($anthropic)) -eq 'claude-sonnet-5-5') "Anthropic's default is Sonnet 5.5 ($($def.Invoke($null, @($anthropic))))"
+Check ($def.Invoke($null, @($google)) -eq @($curated.Invoke($null, @($google)))[0].Id) "a provider with no named default keeps its first entry"
 
 foreach ($form in 'Supervertaler.MemoQ\Settings\OptionsForm.cs', 'Supervertaler.PromptEditor\SettingsForm.cs') {
     $src = Get-Content "D:\SynologyDrive\Dev\Sv\Supervertaler-for-memoQ\src\$form" -Raw

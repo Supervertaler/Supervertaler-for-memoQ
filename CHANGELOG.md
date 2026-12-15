@@ -8,6 +8,20 @@ any release tooling that buckets on these headings works for both.
 
 ## [Unreleased]
 
+### Added
+
+- **Prompt caching for Claude through an OpenAI-compatible gateway.** With the **OpenAI-compatible** provider and a Claude model on a gateway such as LiteLLM (any model name containing "claude"), the prompt is now marked for caching, as it already was for Anthropic, so the long part that repeats from request to request costs much less after the first. A gateway that refuses the marking is asked again without it, and is then not sent it again.
+
+### Changed
+
+- ★ **Newer AI models.** OpenAI: **GPT-6.3 Astra** and **GPT-6.2 Sol**, now the recommended OpenAI model, replace GPT-6 Astra and GPT-6.1 Sol in the list; a model you chose earlier still works. Google: **Gemini 4 Carbon** replaces Gemini 4 Argon. The price shown for Gemini 3.8 Flash now says it rises on 1 January 2027.
+- **A model its provider has shut down is moved on by itself**, so a saved setting does not turn into an error: Gemini 4 Argon to Gemini 4 Carbon (same price), Gemini 2.5 Pro to Gemini 3.8 Flash, Gemini 2.5 Flash to Gemini 3.5 Flash-Lite, GPT-5 to GPT-6.2 Sol, and GPT-5 Mini to GPT-6.1 Terra. Models on Ollama or an OpenAI-compatible server are never renamed, since there the name is your own server's.
+- **FigureLens (Images) finds more figure captions in Word documents, and figures.md reads better.** A sentence such as "Fig. 1 shows…" was cut after "Fig.", so its figure got no description; captions for several figures at once ("Figures 6-11", "figures 8 and 9") are now read too, including a range written with Word's non-breaking hyphen. In figures.md the figures are listed in number order, and each caption is shown whole and only once.
+
+### Fixed
+
+- **A prompt you saved from a built-in one is edited in place again.** A prompt file still marked as built-in but with a name that is not one of Supervertaler's own prompts (for example a copy made with Supervertaler for Trados's **Clone** before version 213) was treated as built in, so each save in the editor made yet another copy. Only Supervertaler's own prompts are treated as built in now; your copies save like any other prompt.
+
 ## [0.1.34] – 2026-12-01
 
 ### Added
