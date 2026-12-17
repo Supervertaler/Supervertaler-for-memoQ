@@ -35,12 +35,11 @@ function Check($ok, $label) {
 function Block() { return $buildBlock.Invoke($null, [object[]]@($opt)) }
 function Remove($text) { return $removeOurs.Invoke($null, [object[]]@($text, $opt.BlockName)) }
 
-# What WriteConfig does to the file, with the file I/O taken out. Kept in step
-# with it by hand; if that changes, change this.
+# What WriteConfig does to the file, with the file I/O taken out: core's own
+# RewriteConfig, so this cannot drift from the product.
+$rewrite = $setup.GetMethod('RewriteConfig', $Static)
 function Apply($existing) {
-    $updated = Remove $existing
-    if ($updated.Length -gt 0 -and -not $updated.EndsWith("`n")) { $updated += "`n" }
-    return $updated + (Block)
+    return $rewrite.Invoke($null, [object[]]@([string]$existing, $opt))
 }
 
 # ---- 1. the options are memoQ's, and distinct from Trados's ---------------
@@ -133,6 +132,30 @@ $replaced = Apply $stale
 Check ($replaced -notmatch 'Somewhere\\Old') 'the old server path is gone'
 Check ($replaced -match '\[mcp_servers\.kept\]') 'the block after it is kept'
 Check ($replaced -match 'C:\\kept\.exe') 'with its contents'
+
+# ---- 7b. the user's tool limits survive a re-run --------------------------
+# disabled_tools and enabled_tools are the user's own lines inside our block.
+$limited = @"
+[mcp_servers.supervertaler_memoq]
+type = "stdio"
+command = 'C:\Somewhere\Old\SupervertalerMcpServer.exe'
+env = { SUPERVERTALER_HOST = "memoq" }
+enabled = true
+disabled_tools = ["stage_translations", "add_term"]
+enabled_tools = ["get_segments"]
+
+[mcp_servers.kept]
+command = 'C:\kept.exe'
+"@
+
+$kept = Apply $limited
+Check ($kept -match '(?m)^disabled_tools = \["stage_translations", "add_term"\]$') `
+      'a disabled_tools line is kept exactly as written'
+Check ($kept -match '(?m)^enabled_tools = \["get_segments"\]$') 'and so is an enabled_tools line'
+Check ($kept -notmatch 'Somewhere\\Old') 'while the old server path still goes'
+Check ($kept -notmatch '(?m)^type = ') 'the block no longer carries a type line'
+Check ((Apply $kept) -eq $kept) 'and a second run changes nothing'
+Check (([regex]::Matches($kept, '(?m)^disabled_tools = ')).Count -eq 1) 'one disabled_tools line, not two'
 
 # ---- 8. the same shared code, shaped the way Trados uses it ---------------
 # Trados has its own copy for the moment and adopts the shared one when it
