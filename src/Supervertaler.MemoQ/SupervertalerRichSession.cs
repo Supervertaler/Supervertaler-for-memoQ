@@ -138,7 +138,9 @@ namespace Supervertaler.MemoQ
         public static async Task<TranslationResult> TranslateAsync(
             TranslationBundle bundle,
             EngineContext context,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            Guid rowId = default(Guid),
+            int? rowStatus = null)
         {
             if (NothingToTranslate.Applies(bundle?.Source))
                 return NothingToTranslate.Copy(bundle.Source);
@@ -159,20 +161,24 @@ namespace Supervertaler.MemoQ
             // memoQ plugin can ever have. The MCP bridge and AutoPrompt read it.
             CaptureStore.Record(context, taggedSource);
 
+            // And under memoQ's own id for the row, when it sent one.
+            var documentKey = context.MemoryKey;
+            if (rowId != Guid.Empty)
+                CaptureStore.RecordRows(documentKey, context.SourceLangCode, context.TargetLangCode,
+                    new[] { new CaptureStore.RowSeen { Id = rowId, Source = taggedSource, Status = rowStatus } });
+
             // A translation staged over the MCP bridge wins over cache and LLM
             // both: someone who could see the whole document already decided
             // what this segment should say.
-            var staged = StagedTranslations.TryGet(
-                taggedSource, (context.SourceLangCode ?? "?") + "-" + (context.TargetLangCode ?? "?"), out var loose);
+            var staged = StagedServing.TryServe(
+                bundle.Source, taggedSource,
+                (context.SourceLangCode ?? "?") + "-" + (context.TargetLangCode ?? "?"), documentKey, rowId);
             if (staged != null)
             {
-                PluginLog.Write($"translate: served staged translation ({staged.Label}{(loose ? ", matched without tags" : "")})");
-                return new TranslationResult
-                {
-                    Translation = TagBridge.FromTaggedText(staged.Target, bundle.Source),
-                    Info = staged.Label + " (staged via Supervertaler MCP"
-                         + Core.BatchTranslator.StagedTagNote(loose, taggedSource, staged.Target) + ")"
-                };
+                PluginLog.Write(staged.Exception == null
+                    ? "translate: served staged translation"
+                    : "translate: staged translation not delivered - written for a row with other tags");
+                return staged;
             }
 
             // Deliberately NOT gated on BridgeMode. That setting scopes to

@@ -139,7 +139,33 @@ namespace Supervertaler.MemoQ
                        : null)
             {
                 var results = TranslateAll(segs, tmSources, tmTargets, metadata, origin);
-                return run == null ? results : Repetitions.Align(run.Repetitions, segs, results);
+                if (run != null) results = Repetitions.Align(run.Repetitions, segs, results);
+                for (var i = 0; i < segs.Length && i < results.Length; i++)
+                    NoteDelivered(segs[i], results[i], RowAt(metadata, i));
+                return results;
+            }
+        }
+
+        /// <summary>
+        /// Writes down what memoQ is being handed for a row, in the source's
+        /// tag numbers, under memoQ's id for the row. It is the only record of a
+        /// target's tags this side ever has - the live view shows text - and
+        /// what check_tags compares against the source. Never fails a
+        /// translation: it is bookkeeping.
+        /// </summary>
+        private void NoteDelivered(Segment source, TranslationResult result, SegmentMetadata row)
+        {
+            try
+            {
+                if (row == null || row.SegmentID == Guid.Empty || source == null) return;
+                if (result?.Translation == null || result.Exception != null || result.Translation.IsEmpty) return;
+
+                var text = TagBridge.ToTaggedTextIn(result.Translation, source) ?? TagBridge.ToTaggedText(result.Translation);
+                CaptureStore.NoteDelivery(_context.MemoryKey, row.SegmentID, text, result.Info);
+            }
+            catch (Exception ex)
+            {
+                PluginLog.Write("delivery could not be recorded", ex);
             }
         }
 
@@ -161,7 +187,10 @@ namespace Supervertaler.MemoQ
                         // source so a reader can tell a row that arrived
                         // pre-filled from one nobody has touched.
                         i => RowAt(metadata, i)?.SegmentStatus,
-                        origin))
+                        origin,
+                        // memoQ's own id for the row: what tells two rows with
+                        // the same words apart.
+                        i => RowAt(metadata, i)?.SegmentID ?? Guid.Empty))
                     .GetAwaiter().GetResult();
             }
             catch (Exception ex)
@@ -268,8 +297,11 @@ namespace Supervertaler.MemoQ
                 // any SynchronizationContext, so the blocking wait below cannot
                 // deadlock against a continuation that wants the caller's thread.
                 var translated = Task.Run(() => SessionRunner.TranslateAsync(
-                        bundle, _context, CancellationToken.None))
+                        bundle, _context, CancellationToken.None,
+                        row?.SegmentID ?? Guid.Empty, row?.SegmentStatus))
                     .GetAwaiter().GetResult();
+
+                NoteDelivered(source, translated, row);
 
                 // SessionRunner logs the per-segment line — it is the only place
                 // that knows both the sizes and how much recalled context was used.

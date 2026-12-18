@@ -142,6 +142,115 @@ namespace Supervertaler.MemoQ.Core
         }
 
         /// <summary>
+        /// The tag check, row by row, on memoQ's own tags.
+        ///
+        /// <para>The live view shows text with formatting markers
+        /// (<c>&lt;b&gt;</c>); memoQ's tags (<c>inline_tag</c>) are not in it.
+        /// Counting markers therefore missed every dropped inline tag, and
+        /// flagged rows whose source the live view draws bold while memoQ's
+        /// request has a plain tag pair. What this side does know is each row's
+        /// source as memoQ sent it, and the translation the plugin handed back
+        /// for it. Those are compared - by number, kind and count
+        /// (<see cref="TagShape.Fit"/>) - for every row whose delivered words
+        /// are still in the target.</para>
+        ///
+        /// <para>A row edited since, or one the plugin never delivered (filled
+        /// from a TM, typed by hand), cannot be judged: its tags were never
+        /// seen. Those are counted as not checkable, never passed and never
+        /// flagged. Only a paragraph memoQ has not asked about at all falls
+        /// back to comparing the live view's markers, and says so.</para>
+        /// </summary>
+        public static Result RunTags(List<LiveRows.Paragraph> paragraphs, int limit)
+        {
+            var r = new Result { Check = "tags" };
+            int verified = 0, notCheckable = 0, byMarkers = 0;
+
+            void Add(PreviewStore.Part p, int index, string detail)
+            {
+                r.Found++;
+                if (r.Issues.Count >= limit) { r.Truncated = true; return; }
+                r.Issues.Add(new Issue
+                {
+                    Index = index, PartId = p.PartId, Detail = detail,
+                    Source = Clip(p.Source), Target = Clip(p.Target)
+                });
+            }
+
+            for (var i = 0; i < paragraphs.Count; i++)
+            {
+                var paragraph = paragraphs[i];
+                var part = paragraph.Part;
+                if (string.IsNullOrWhiteSpace(StripTags(part.Target))) continue;
+                r.Checked++;
+
+                var target = LiveRows.Words(part.Target);
+                var problems = new List<string>();
+                var known = false;
+
+                for (var n = 0; n < paragraph.Sentences.Count; n++)
+                {
+                    var row = paragraph.Sentences[n].Row;
+                    if (row == null) continue;
+                    known = true;
+
+                    var where = paragraph.Sentences.Count > 1 ? "sentence " + (n + 1) + ": " : "";
+
+                    if (row.Delivered == null)
+                    {
+                        if (row.TagNote != null) problems.Add(where + "staged translation " + row.TagNote);
+                        else notCheckable++;
+                        continue;
+                    }
+
+                    var delivered = LiveRows.Words(row.Delivered);
+                    if (delivered.Length == 0 || target.IndexOf(delivered, StringComparison.Ordinal) < 0)
+                    {
+                        // Edited since: what it has now was never shown to the plugin.
+                        notCheckable++;
+                        continue;
+                    }
+
+                    verified++;
+                    var fit = TagShape.Fit(row.Source, row.Delivered);
+                    if (!fit.Valid)
+                        problems.Add(where + "the delivered translation has tags that are not this row's (" + TagShape.Describe(row.Source) + " in the source)");
+                    else if (fit.Missing > 0)
+                        problems.Add(where + fit.Missing + " of the source's " + fit.SourceTags + " inline tag(s) missing from the delivered translation"
+                            + (row.TagNote == null ? "" : " (" + row.TagNote + ")"));
+                    else if (row.TagNote != null && row.TagNote != TagShape.NoteAdded)
+                        problems.Add(where + "complete, but " + row.TagNote + ": check where they stand");
+
+                    var chars = TagShape.MissingSpecialChars(row.Source, row.Delivered);
+                    if (chars.Count > 0) problems.Add(where + "special character(s) missing: " + string.Join(" ", chars));
+                }
+
+                if (!known)
+                {
+                    // memoQ has not asked about this paragraph: only the live view's markers to go by.
+                    byMarkers++;
+                    var src = TagNames(part.Source);
+                    var tgt = TagNames(part.Target);
+                    var mismatch = src.Count != tgt.Count
+                        ? $"source has {src.Count} formatting marker(s), target has {tgt.Count}"
+                        : DescribeMultisetMismatch(src, tgt);
+                    if (mismatch != null)
+                        problems.Add(mismatch + " (the live view's formatting markers only: memoQ's own tags for this row are not known until it has asked about it)");
+                }
+
+                if (problems.Count > 0) Add(part, i + 1, string.Join("; ", problems));
+            }
+
+            r.Note = verified + " row(s) compared on memoQ's own tags (source as memoQ sent it against the translation the plugin delivered, "
+                   + "by number, kind and count)"
+                   + (notCheckable == 0 ? "" : "; " + notCheckable + " row(s) NOT checkable, because they were filled by something else "
+                       + "(a TM, the translator) or edited after delivery, and a plugin is never shown a target's tags - memoQ's own QA covers those")
+                   + (byMarkers == 0 ? "" : "; " + byMarkers + " paragraph(s) memoQ has not asked about, compared on the live view's formatting markers only")
+                   + ". " + (r.Found == 0 ? "No tag problem found in what could be compared."
+                       : "Fix by staging the row again with the tags of its taggedSource and running Pre-translate, or in memoQ.");
+            return r;
+        }
+
+        /// <summary>
         /// Repeated source paragraphs whose translations differ. Compared with
         /// tags stripped and whitespace collapsed, so formatting alone never
         /// makes two paragraphs look different.

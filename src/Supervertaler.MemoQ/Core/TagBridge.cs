@@ -60,13 +60,34 @@ namespace Supervertaler.MemoQ.Core
             }
             catch
             {
-                // The model returned something that isn't valid memoQ segment XML —
-                // most often a stray "&" or an unescaped "<". Falling back to a
+                // The model returned something memoQ's converter refuses - most
+                // often a tag number the source does not have. Falling back to a
                 // plain-text segment loses the tags but still delivers the
                 // translation, which is strictly better than failing the segment.
+                //
+                // A special character is text, not a tag: it becomes its
+                // character. Until 2026-12-18 it was cut out with the tags, and
+                // "Books <spec_char val="&amp;amp;"/> Records" arrived as
+                // "Books  Records".
                 PluginLog.Write($"TagBridge: XML parse failed, falling back to plain text. Raw: {Truncate(text, 400)}");
-                return SegmentBuilder.CreateFromString(StripXmlTags(text));
+                return SegmentBuilder.CreateFromString(StagedTranslations.Loose(text));
             }
+        }
+
+        /// <summary>
+        /// As <see cref="FromTaggedText"/>, but a text memoQ's converter refuses
+        /// is an exception, not a plain-text segment: for a caller that has
+        /// something better to do about it than deliver the row without its tags.
+        /// </summary>
+        public static Segment FromTaggedTextStrict(string text, Segment source)
+        {
+            if (string.IsNullOrEmpty(text)) return Segment.Empty;
+
+            IList<InlineTag> tags = source?.ITags != null
+                ? source.ITags.ToList()
+                : new List<InlineTag>();
+
+            return SegmentXMLConverter.ConvertXML2Segment(text, tags);
         }
 
         /// <summary>

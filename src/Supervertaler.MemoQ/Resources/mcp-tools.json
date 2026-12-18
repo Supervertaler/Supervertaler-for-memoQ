@@ -32,7 +32,7 @@
     {
       "name": "get_segments",
       "access": "read",
-      "description": "The document's segments. With the Supervertaler preview tool running this is the LIVE view from memoQ: rows in real order, each with source, current target text, a partId, and isActive on the cursor row. The live view's source carries NO inline tags; once memoQ has asked for a row (after a Pre-translate, or the user visiting it), that row also has taggedSource - its source exactly as memoQ sends it, tags and escapes included. Take a row's tags from taggedSource. Without it, it is what the plugin has captured from translation requests (source only, in the order memoQ sent them). Use offset/limit to page through long documents. TAGS: Reproduce whatever markup arrives in the source, byte for byte, wherever it belongs in the target. The forms depend on memoQ's import filter and vary between projects: <inline_tag id=\"0\"/> and <spec_char val=\"&amp;\"/> are common, <b>...</b> and <t1>...</t1> occur, and an HTML element can arrive as several spec_char tags rather than one. Placeholders are not consistent either - {0} may arrive as a tag while %1 arrives as literal text - so never normalise or rewrite markup, and never assume a form you have seen before. GROUND TRUTH: after a Pre-translate, get_project lists a captured-requests document (origin 'translation requests'); get_segments on that key returns the exact strings memoQ asked for, each marked with whether it is staged. That is the only view that shows how memoQ actually split the text, and it is the view to verify against.",
+      "description": "The document's segments. With the Supervertaler preview tool running this is the LIVE view from memoQ: paragraphs in real order, each with source, current target text, a partId, and isActive on the cursor row. The live view's text carries NO memoQ tags. Once memoQ has asked for a row (after a Pre-translate, or the user visiting it), the row also has taggedSource - THAT row's source exactly as memoQ sends it, tags and escapes included. Take a row's tags from its own taggedSource: two rows with the same words can have different tags (a contents entry and the heading it points at), and each shows its own. Where nothing yet tells such rows apart, a row has taggedSourceCandidates (every form it could be) and no taggedSource: do not pick one - after a Pre-translate memoQ's own row order settles it. A paragraph memoQ splits into several grid rows lists them as sentences, each with its number (sentence), source, taggedSource, sourceStart/sourceLength (what go_to_segment takes), what is staged for it and what was delivered; stage such a row with the paragraph's partId and that sentence number. requested:false marks text memoQ has not asked about yet. delivered is what the plugin last handed memoQ for a row, tags included (the translator may have changed it since); tagNote says what was done about a staged translation's tags there. Without the preview tool, or with view='requests', it is what memoQ sent in translation requests: one item per grid row in the order memoQ first asked, the source exactly as sent, with staged, delivered and tagNote, and no target text. That is the ground truth for how memoQ split the text, and it is reachable while the live view is running. Use offset/limit to page through long documents. TAGS: Reproduce whatever markup arrives in the source, byte for byte, wherever it belongs in the target. The forms depend on memoQ's import filter and vary between projects: <inline_tag id=\"0\"/> and <spec_char val=\"&amp;\"/> are common, <b>...</b> and <t1>...</t1> occur, and an HTML element can arrive as several spec_char tags rather than one. Placeholders are not consistent either - {0} may arrive as a tag while %1 arrives as literal text - so never normalise or rewrite markup, and never assume a form you have seen before.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -42,6 +42,14 @@
               "null"
             ],
             "description": "The documentGuid or key from get_project (either spelling), or the document's name. Omit for the most recently active document. A value that matches no document is an error that lists the documents there are.",
+            "default": null
+          },
+          "view": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Omit for the live view when the preview tool is connected. 'requests' returns what memoQ sent in translation requests instead, row by row; 'live' insists on the live view.",
             "default": null
           },
           "offset": {
@@ -66,6 +74,7 @@
       "path": "/v1/segments",
       "paramMap": {
         "document": "document",
+        "view": "view",
         "offset": "offset",
         "limit": "limit"
       },
@@ -186,7 +195,7 @@
     {
       "name": "check_tags",
       "access": "read",
-      "description": "QA check over the live document: paragraphs whose inline tag markers (<b>...</b>, <t1>...</t1>) differ from the source – by count, or by tag name as a multiset when counts agree. Needs the Supervertaler preview tool running. A count difference can be legitimate; a name mismatch with equal counts rarely is.",
+      "description": "QA check on tags, row by row. For every row memoQ has asked about and the plugin delivered a translation for, it compares memoQ's own tags - the source as memoQ sent it against the translation as delivered - by number, kind and count, and reports missing or foreign inline tags, missing special characters, and staged translations that were not delivered because of their tags. Rows filled by something else (a TM, the translator) or edited after delivery are NOT checkable: a plugin is never shown a target's tags, so they are counted in the note and never passed - memoQ's own QA covers them. Paragraphs memoQ has not asked about at all are compared on the live view's formatting markers (<b>...</b>) only, and the finding says so. Needs the Supervertaler preview tool running.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -434,7 +443,7 @@
     {
       "name": "stage_translations",
       "access": "write",
-      "description": "Stage translations for memoQ segments. NOTHING is written into memoQ by this call: staged pairs wait until the user runs Pre-translate or lands on the segment. PREFER partId: give the row's partId from get_segments and the plugin takes the source text from its own copy, so you never retype it - a source with one character wrong is accepted and then never matches anything. Without partId, matching is by source text and 'source' must be EXACTLY as get_segments returned it. Inline tags are set aside when matching, so a source without them still reaches a row whose source has them - but a target without them is then delivered without them, and memoQ flags the row: when get_segments shows a taggedSource, put its tags in the target. BEWARE PARAGRAPHS: get_segments on a live document returns paragraphs, and memoQ asks for a translation per GRID ROW, per sentence. A paragraph memoQ splits matches nothing, whichever way you stage it - it also splits on abbreviations, so a short label can become two rows. For any job beyond a few dozen segments: stage a first pass, have the user run Pre-translate once, then read get_segments on the captured-requests document (the key in get_project whose origin is 'translation requests') which shows the EXACT strings memoQ asks for and which are already staged, stage what is missing, and run Pre-translate again. Reproduce whatever markup arrives in the source, byte for byte, wherever it belongs in the target. The forms depend on memoQ's import filter and vary between projects: <inline_tag id=\"0\"/> and <spec_char val=\"&amp;\"/> are common, <b>...</b> and <t1>...</t1> occur, and an HTML element can arrive as several spec_char tags rather than one. Placeholders are not consistent either - {0} may arrive as a tag while %1 arrives as literal text - so never normalise or rewrite markup, and never assume a form you have seen before. The reply reports pairs whose source matches nothing, tag differences, and trailing whitespace it removed from targets (memoQ adds the source's own when it writes the row, so never add it yourself); read it.",
+      "description": "Stage translations for memoQ segments. NOTHING is written into memoQ by this call: staged pairs wait until the user runs Pre-translate or lands on the segment. PREFER partId: give the row's partId from get_segments and the plugin takes the source from its own copy, so you never retype it - a source with one character wrong is accepted and then never matches anything. Without partId, matching is by source text and 'source' must be EXACTLY as get_segments returned it. TAGS: a row is only ever delivered a translation in its OWN tags. With partId the pair is stored under that row's own tagged source (its taggedSource), so two rows with the same words and different tags each keep their own translation: stage each by its partId, each target carrying the tags of its own taggedSource. On delivery an exact match on the tagged source comes first, then a pair staged for the same tag pattern, then one staged without tags in its source. A target with no inline tags gets the row's tags added when they all stand at the row's ends; when the row has tags inside its text, such a target is delivered without them, labelled 'inline tags not placed', and memoQ flags the row. A translation staged for a row with OTHER tags is rebuilt in this row's own tags when that can be done whole; when it cannot, it is not delivered at all - nothing is written to that row and memoQ shows the reason under the grid - because text without its tags and special characters is worse than an empty row. Stage that row again with its own tags; compare_staged_to_grid lists such rows under tagProblems. BEWARE PARAGRAPHS: get_segments on a live document returns paragraphs, and memoQ asks for a translation per GRID ROW, per sentence. A paragraph memoQ splits matches nothing when staged whole - it also splits on abbreviations, so a short label can become two rows. Once memoQ has asked about its rows, get_segments lists them as sentences: stage each with the paragraph's partId and its sentence number. For any job beyond a few dozen segments: stage a first pass, have the user run Pre-translate once, read get_segments again (or with view='requests', which shows the EXACT strings memoQ asks for and which are already staged), stage what is missing, and run Pre-translate again. Reproduce whatever markup arrives in the source, byte for byte, wherever it belongs in the target. The forms depend on memoQ's import filter and vary between projects: <inline_tag id=\"0\"/> and <spec_char val=\"&amp;\"/> are common, <b>...</b> and <t1>...</t1> occur, and an HTML element can arrive as several spec_char tags rather than one. Placeholders are not consistent either - {0} may arrive as a tag while %1 arrives as literal text - so never normalise or rewrite markup, and never assume a form you have seen before. The reply reports pairs whose source matches nothing, unknown row ids and sentence numbers, tag differences, a special character (spec_char) the target leaves out, pairs that share their words with another pair whose target has different tags, and trailing whitespace it removed from targets, at the end or just before the tags a target ends with (memoQ adds the source's own when it writes the row, so never add it yourself); read it.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -452,9 +461,21 @@
                   "description": "The row's partId from get_segments. Strongly preferred: the plugin then quotes the source itself and no transcription can go wrong.",
                   "default": null
                 },
+                "sentence": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Only with partId, for a paragraph memoQ splits into several grid rows: the number get_segments gives the row under sentences (1-based). The pair is then staged for that row, under its own tagged source.",
+                  "default": null
+                },
                 "source": {
-                  "type": "string",
-                  "description": "Segment source text, verbatim from get_segments. Ignored when partId is given."
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Segment source text, verbatim from get_segments. Ignored when partId is given, and then not needed.",
+                  "default": null
                 },
                 "target": {
                   "type": "string",
@@ -462,7 +483,6 @@
                 }
               },
               "required": [
-                "source",
                 "target"
               ]
             }
@@ -492,7 +512,7 @@
     {
       "name": "get_staged",
       "access": "read",
-      "description": "List what is staged, with how many times memoQ has pulled each one (timesServed > 0 means it reached the grid). Use neverServed=true after a Pre-translate to see only what did NOT land, and compact=true to leave out the targets you wrote yourself - the full list runs to six figures of characters on a real job and will overflow.",
+      "description": "List what is staged, with how many times memoQ has pulled each one (timesServed > 0 means it reached the grid). Use neverServed=true after a Pre-translate to see only what did NOT land, and compact=true to leave out the targets you wrote yourself - the full list runs to six figures of characters on a real job and will overflow. One entry per staged source: the same words staged with different tags are separate entries, each with variants (how many entries share its words) and partId (the row it was staged for, with #n for a sentence of a paragraph). tagNote says what was done about its tags at the last delivery - rebuilt, left out, or not delivered because they belong to another row; tagIssues=true lists only those.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -528,6 +548,14 @@
             "description": "Only pairs whose source contains this text.",
             "default": null
           },
+          "tagIssues": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Only pairs whose last delivery had tag trouble (see tagNote).",
+            "default": null
+          },
           "compact": {
             "type": [
               "boolean",
@@ -545,6 +573,7 @@
         "limit": "limit",
         "neverServed": "neverServed",
         "sourceContains": "sourceContains",
+        "tagIssues": "tagIssues",
         "compact": "compact"
       },
       "fixedQuery": {},
@@ -553,7 +582,7 @@
     {
       "name": "compare_staged_to_grid",
       "access": "read",
-      "description": "Did the staged translations land? Compares the live grid against everything staged and reports, per document and in total, how many rows carry the staged translation, how many differ, how many are EMPTY, and how many have nothing staged - then lists the problem rows. Ask this before telling the user a job is ready to confirm. An empty row with a translation staged for it is the shape of a Pre-translate that cleared it. Note it compares PARAGRAPHS, so a paragraph memoQ split into sentences reads as not staged even when its sentences were staged individually; the note in the reply says which case you are looking at.",
+      "description": "Did the staged translations land? Compares the live grid against everything staged and reports, per document and in total, how many rows carry the staged translation, how many differ, how many are EMPTY, and how many have nothing staged - then lists the problem rows. Ask this before telling the user a job is ready to confirm. An empty row with a translation staged for it is the shape of a Pre-translate that cleared it. It compares WORDS: tags and formatting markers are set aside, so a row whose words arrived is a match whatever its tags (the live view never shows memoQ's tags, and comparing them made every tagged row read as 'differs'). Tag trouble is reported apart, as tagIssues and tagProblems: every row where a staged translation was delivered with its tags rebuilt or left out, or was not delivered because its tags belong to another row, each with partId, sentence, taggedSource, stagedTarget and a note - the rows to restage or fix by hand. A paragraph memoQ splits into rows is judged row by row once memoQ has asked about them; before that it reads as not staged even when its sentences were staged, and the note in the reply says which case you are looking at.",
       "inputSchema": {
         "type": "object",
         "properties": {

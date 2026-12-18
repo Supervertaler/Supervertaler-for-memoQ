@@ -957,6 +957,23 @@ elevated.
    "inline tags not placed". A tag is `</?` plus a letter, never a bare `<`:
    the live link's "a < b" is text.
 
+   **A row's tags decide, not its words (2026-12-18).** Two rows can have the
+   same words and different tags (a contents entry and its heading). The loose
+   key now holds a LIST; `StagedTranslations.Find` goes exact, then same tag
+   pattern (`TagShape.Of`), then a pair staged without tags, then one staged for
+   another row. `StagedServing.TryServe` is the one delivery path (grid lookup
+   and Pre-translate): `TagShape.PlanFor` delivers as staged, adds or rebuilds
+   the row's own tags, or WITHHOLDS (an `MTException`, nothing written) when a
+   translation written for other tags cannot be rebuilt whole. Never plain text
+   in its place: memoQ's converter takes a tag's kind from the source by number,
+   so a foreign id throws or silently places another tag, and the old fallback
+   stripped `spec_char` too. `CaptureStore` keeps rows by memoQ's SegmentID
+   (source, batch position, what was delivered, the tag outcome);
+   `LiveRows` lays the live view's paragraphs out as those rows - by words, and
+   for duplicates by the nearest uniquely placed batch neighbour, listing
+   candidates when nothing decides. Staging is in memory only: a memoQ restart
+   empties it. `tools/tag-staging-test.ps1`.
+
    **Bridge mode** (`BridgeMode` setting, user-facing label "Pre-translate only
    captures and delivers staged translations", since relabelled "Pre-translate
    via Claude Desktop (MCP)") is scoped to Pre-translate. Pre-translate then costs

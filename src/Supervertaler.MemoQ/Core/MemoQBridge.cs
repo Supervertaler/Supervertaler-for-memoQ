@@ -447,7 +447,7 @@ namespace Supervertaler.MemoQ.Core
                     ConfirmedPairs = DocumentMemory.CountFor(d.Key),
                     LastSeenUtc = d.LastSeenUtc.ToString("o")
                 }).ToArray(),
-                StagedTranslations = StagedTranslations.Snapshot(null).Count,
+                StagedTranslations = StagedTranslations.Count,
                 PreviewToolConnected = PreviewStore.ToolAlive,
                 // The termbases ticked Read for this project: what the pane,
                 // the prompts and the QA checks work from.
@@ -484,21 +484,33 @@ namespace Supervertaler.MemoQ.Core
             var offset = ParseInt(Query(ctx)["offset"], 0);
             var limit = Math.Min(500, ParseInt(Query(ctx)["limit"], 200));
 
+            // view=requests asks for what memoQ sent in translation requests
+            // even while the live view has the document. Both views answer to
+            // the same key, and the live one wins, so until 2026-12-18 the
+            // requests could not be reached at all while the preview tool ran.
+            var view = (Query(ctx)["view"] ?? "").Trim().ToLowerInvariant();
+            if (view.Length > 0 && view != "live" && view != "requests")
+            {
+                TryWrite(ctx, 400, Json(new ErrorBody { Error = "unknown view '" + view + "' - use live or requests, or leave it out" }));
+                return;
+            }
+
             // The preview view wins when it exists: it has target text, real
             // row order and the document's name, none of which the MT capture
             // has. The capture store remains the answer when the preview tool
             // is not running.
             var open = OpenDocuments();
-            if (open.Count > 0)
+            if (open.Count > 0 && view != "requests")
             {
                 var previewDoc = DocumentKeys.Live(key, open, null, null, out _);
 
                 if (previewDoc != null)
                 {
-                    var rows = PreviewStore.Rows(previewDoc.DocumentGuid);
+                    // Each paragraph as the grid rows memoQ has asked about,
+                    // every row with its own tags (LiveRows).
+                    var rows = LiveRows.For(previewDoc, open);
                     var livePair = (previewDoc.SourceLangCode ?? "?") + "-" + (previewDoc.TargetLangCode ?? "?");
                     var active = PreviewStore.GetActive()?.PartId;
-                    var taggedForms = StagedTranslations.CapturedTaggedForms(livePair);
 
                     TryWrite(ctx, 200, Json(new SegmentsBody
                     {
@@ -507,25 +519,46 @@ namespace Supervertaler.MemoQ.Core
                         Total = rows.Count,
                         Source = "live view from memoQ (preview tool). Units are PARAGRAPHS as memoQ's Preview SDK delivers them: "
                                + "a paragraph of three sentences that memoQ shows as three grid rows is ONE item here, with the whole "
-                               + "paragraph's source and target. Order and targets are real; use sourceStart/sourceLength with "
-                               + "go_to_segment to land on one sentence of a paragraph.",
-                        Segments = rows.Skip(offset).Take(limit).Select((r, i) =>
+                               + "paragraph's source and target. Once memoQ has asked about its rows, such a paragraph lists them as "
+                               + "sentences, each with its own taggedSource and the sourceStart/sourceLength go_to_segment takes; "
+                               + "stage each with the paragraph's partId and the sentence's number.",
+                        Segments = rows.Skip(offset).Take(limit).Select((p, i) =>
                         {
-                            // The live link hides inline tags. Where memoQ has asked about
-                            // this row, its tagged form - so a staged target can carry them.
-                            var tagged = StagedTranslations.TaggedFormOf(taggedForms, r.Source);
+                            var r = p.Part;
+
+                            // One grid row: its tags, when memoQ has asked about it,
+                            // go on the paragraph itself. Several: one entry each.
+                            var one = p.Sentences.Count == 1 ? p.Sentences[0] : null;
+                            var tagged = one?.Tagged;
                             return new SegmentBody
                             {
                                 Index = offset + i + 1,
                                 PartId = r.PartId,
                                 Source = r.Source,
-                                TaggedSource = tagged,
+                                TaggedSource = WorthShowing(tagged),
+                                TaggedSourceCandidates = one?.Candidates?.ToArray(),
                                 Target = string.IsNullOrEmpty(r.Target) ? null : r.Target,
                                 // Looked up as memoQ will ask for it. By the live text, a pair
                                 // staged earlier without tags matched exactly and was shown in
                                 // place of the tagged one memoQ actually receives.
                                 Staged = StagedTranslations.TryGetPeek(tagged ?? r.Source, livePair)?.Target,
-                                IsActive = r.PartId == active ? true : (bool?)null
+                                Delivered = one?.Row?.Delivered,
+                                TagNote = one?.Row?.TagNote,
+                                IsActive = r.PartId == active ? true : (bool?)null,
+                                Sentences = p.Sentences.Count < 2 ? null : p.Sentences.Select((s, n) => new SentenceBody
+                                {
+                                    Sentence = n + 1,
+                                    Source = s.Source,
+                                    SourceStart = s.Start,
+                                    SourceLength = s.Length,
+                                    TaggedSource = WorthShowing(s.Tagged),
+                                    TaggedSourceCandidates = s.Candidates?.ToArray(),
+                                    Requested = s.Known ? (bool?)null : false,
+                                    Staged = StagedTranslations.TryGetPeek(s.LookupSource, livePair)?.Target,
+                                    Delivered = s.Row?.Delivered,
+                                    TagNote = s.Row?.TagNote,
+                                    Status = s.Row?.Status == null ? null : RowStatus.Describe(s.Row.Status.Value)
+                                }).ToArray()
                             };
                         }).ToArray()
                     }));
@@ -554,6 +587,33 @@ namespace Supervertaler.MemoQ.Core
             }
 
             var pair = doc.SourceLangCode + "-" + doc.TargetLangCode;
+
+            // Row by row where memoQ sent row ids: two rows with the same words
+            // are then two items, each with what was delivered for it. The list
+            // by text below is what is left for requests without ids.
+            var byId = CaptureStore.RowsOf(doc.Key);
+            if (byId.Count > 0)
+            {
+                TryWrite(ctx, 200, Json(new SegmentsBody
+                {
+                    DocumentKey = doc.Key,
+                    Total = byId.Count,
+                    Source = "translation requests: one item per grid row memoQ has asked about, in the order it first asked, "
+                           + "with the source exactly as memoQ sent it. No target text - 'delivered' is what the plugin last "
+                           + "handed memoQ for the row, which the translator may have changed since.",
+                    Segments = byId.Skip(offset).Take(limit).Select((row, i) => new SegmentBody
+                    {
+                        Index = offset + i + 1,
+                        Source = row.Source,
+                        Staged = StagedTranslations.TryGetPeek(row.Source, pair)?.Target,
+                        Delivered = row.Delivered,
+                        TagNote = row.TagNote,
+                        Status = row.Status == null ? null : RowStatus.Describe(row.Status.Value)
+                    }).ToArray()
+                }));
+                return;
+            }
+
             var slice = doc.Sources.Skip(offset).Take(limit).Select((source, i) =>
             {
                 var staged = StagedTranslations.TryGetPeek(source, pair);
@@ -582,6 +642,13 @@ namespace Supervertaler.MemoQ.Core
                 Total = doc.Sources.Count,
                 Segments = slice
             }));
+        }
+
+        /// <summary>A row's source as memoQ sends it, when that says more than its text does: tags or escapes.</summary>
+        private static string WorthShowing(string tagged)
+        {
+            if (string.IsNullOrEmpty(tagged)) return null;
+            return string.Equals(StagedTranslations.Loose(tagged).Trim(), tagged.Trim(), StringComparison.Ordinal) ? null : tagged;
         }
 
         private void HandleConfirmed(HttpListenerContext ctx)
@@ -740,14 +807,19 @@ namespace Supervertaler.MemoQ.Core
             // the reply otherwise.
             var resolved = 0;
             var unknownParts = new List<string>();
-
-            // memoQ's own tagged form of each row it has asked about. The live
-            // link's text has no inline tags and no XML escapes, memoQ's request
-            // has both, so a row with tags staged from the live link alone never
-            // matched exactly. Staged as memoQ will ask for it where known; the
-            // loose match in StagedTranslations covers rows not yet asked about.
-            var captured = StagedTranslations.CapturedTaggedForms(pair);
+            var unknownSentences = new List<string>();
             var taggedFromMemoQ = 0;
+            var ambiguous = 0;
+            var splitParagraphs = 0;
+
+            // Each row id's document laid out as the grid rows memoQ has asked
+            // about, once per document for the whole call: the row itself says
+            // what its tags are. Until 2026-12-18 the tags were looked up by the
+            // row's WORDS, and a heading staged by its id was given the tags of
+            // the table-of-contents entry that has the same words.
+            var open = PreviewStore.Documents();
+            var layouts = new Dictionary<Guid, Dictionary<string, LiveRows.Paragraph>>();
+            var stagedFor = new Dictionary<StagePairBody, string>();
 
             foreach (var p in req.Pairs)
             {
@@ -760,47 +832,83 @@ namespace Supervertaler.MemoQ.Core
                     continue;
                 }
 
+                if (!layouts.TryGetValue(part.DocumentGuid, out var layout))
+                {
+                    layout = new Dictionary<string, LiveRows.Paragraph>(StringComparer.Ordinal);
+                    foreach (var laid in LiveRows.For(part, open)) layout[laid.Part.PartId] = laid;
+                    layouts[part.DocumentGuid] = layout;
+                }
+                layout.TryGetValue(p.PartId, out var paragraph);
+                var count = paragraph?.Sentences.Count ?? 0;
+
+                LiveRows.Sentence sentence = null;
+                if (p.Sentence.HasValue)
+                {
+                    // A sentence number that names nothing is said, not guessed
+                    // around: the pair keeps the source text it came with.
+                    if (p.Sentence.Value < 1 || p.Sentence.Value > count)
+                    {
+                        unknownSentences.Add(p.PartId + "#" + p.Sentence.Value);
+                        continue;
+                    }
+                    sentence = paragraph.Sentences[p.Sentence.Value - 1];
+                }
+                else if (count == 1) sentence = paragraph.Sentences[0];
+                else if (count > 1) splitParagraphs++;
+
                 // The live link's text can carry trailing whitespace that memoQ's grid
                 // and translation request do not (an sdlxliff keeps the space between
                 // sentences at the end of the segment). The source is matched with
                 // that trimmed anyway; trimmed here too, so get_staged shows the
                 // source as the grid does.
-                p.Source = part.Source.TrimEnd();
-                var tagged = StagedTranslations.TaggedFormOf(captured, p.Source);
-                if (tagged != null)
+                p.Source = p.Sentence.HasValue ? sentence.Source.Trim() : part.Source.TrimEnd();
+                if (sentence?.Tagged != null)
                 {
-                    p.Source = tagged;
-                    taggedFromMemoQ++;
+                    // memoQ's own form of THIS row: staged as memoQ will ask for it.
+                    p.Source = sentence.Tagged;
+                    if (WorthShowing(sentence.Tagged) != null) taggedFromMemoQ++;
                 }
+                else if (sentence?.Candidates != null) ambiguous++;
+
+                stagedFor[p] = p.PartId + (p.Sentence.HasValue ? "#" + p.Sentence.Value : "");
                 resolved++;
             }
 
-            // Trailing whitespace is removed from every target BEFORE staging.
-            // memoQ puts the source's own trailing whitespace back on whatever a
-            // provider returns, so a target must carry none (see StagedPairCheck).
-            var pairs = req.Pairs
-                .Select(p => new KeyValuePair<string, string>(
-                    p.Source, StagedPairCheck.TrimTrailingWhitespace(p.Target)))
-                .ToList();
+            // Trailing whitespace is removed from every target BEFORE staging,
+            // at its end and before the tags it ends with. memoQ puts the
+            // source's own trailing whitespace back on whatever a provider
+            // returns, so a target must carry none (see TagShape.NormaliseTrailing).
+            var respaced = 0;
+            var staging = new List<StagedTranslations.Pair>(req.Pairs.Length);
+            foreach (var p in req.Pairs)
+            {
+                var target = TagShape.NormaliseTrailing(p.Target, p.Source);
+                if (!string.Equals(target, p.Target, StringComparison.Ordinal)) respaced++;
+                stagedFor.TryGetValue(p, out var partId);
+                staging.Add(new StagedTranslations.Pair { Source = p.Source, Target = target, PartId = partId });
+            }
 
-            var respaced = req.Pairs.Count(p => StagedPairCheck.HasTrailingWhitespace(p.Target));
-
-            // A source staged without tags that memoQ asks for WITH them, and a
-            // target that has none: still delivered, through the loose match, but
-            // without its tags, and memoQ flags the row. Said now, while the
-            // assistant can still add them. (A source staged in tagged form is the
-            // tag check's business below, so no row is warned about twice.)
-            var untaggedTargets = req.Pairs.Count(p =>
-                !StagedTranslations.HasTags(p.Source)
-                && StagedTranslations.HasTags(StagedTranslations.TaggedFormOf(captured, p.Source))
-                && !StagedTranslations.HasTags(p.Target));
+            // A source staged without tags that memoQ asks for WITH tags inside
+            // its text, and a target that has none: delivered, but without them,
+            // and memoQ flags the row. Said now, while the assistant can still
+            // add them. Tags at the ends of a row are added on delivery and need
+            // no warning. (A source staged in tagged form is the tag check's
+            // business below, so no row is warned about twice.)
+            var captured = StagedTranslations.CapturedTaggedForms(pair);
+            var untaggedTargets = staging.Count(p =>
+                !string.IsNullOrEmpty(p.Source) && p.Target != null
+                && !StagedTranslations.HasTags(p.Source) && !TagShape.HasInline(p.Target)
+                && StagedTranslations.TaggedFormsOf(captured, p.Source).Any(form =>
+                    TagShape.HasInline(form) && TagShape.Rebuild(form, p.Target) == null));
 
             // Tags compared before anything is stored. The QA checks already do
             // this, but only over a document Pre-translate has already written -
             // by then a dropped placeholder is in the translator's file.
-            var tagProblems = StagedPairCheck.Describe(StagedPairCheck.Problems(pairs));
+            var tagProblems = StagedPairCheck.Describe(StagedPairCheck.Problems(
+                staging.Select(p => new KeyValuePair<string, string>(p.Source, p.Target))));
 
-            var accepted = StagedTranslations.Stage(pairs, pair, req.Label ?? "Claude");
+            var sameWords = new List<string>();
+            var accepted = StagedTranslations.Stage(staging, pair, req.Label ?? "Claude", sameWords);
 
             // Which of these can never match anything. Cheap, and it turns the
             // one failure staging cannot otherwise report into a sentence: a
@@ -823,12 +931,27 @@ namespace Supervertaler.MemoQ.Core
                         + (unknownParts.Count == 0 ? "" : " WARNING: " + unknownParts.Count
                             + " pair(s) named a row id this plugin does not know (" + string.Join(", ", unknownParts.Take(3))
                             + "); their source text was used as given, so check it.")
-                        + (respaced == 0 ? "" : " " + respaced + " target(s) had trailing whitespace removed: memoQ adds "
-                            + "the source's own when it writes the row, so it is never needed in a staged target.")
+                        + (unknownSentences.Count == 0 ? "" : " WARNING: " + unknownSentences.Count
+                            + " pair(s) named a sentence its paragraph does not have (" + string.Join(", ", unknownSentences.Take(3))
+                            + "); their source text was used as given, so check it against the sentences get_segments lists.")
+                        + (splitParagraphs == 0 ? "" : " WARNING: " + splitParagraphs + " pair(s) named a paragraph memoQ splits "
+                            + "into several grid rows, without saying which sentence. A whole paragraph matches none of its rows: "
+                            + "stage each sentence with partId and sentence (get_segments lists them).")
+                        + (ambiguous == 0 ? "" : " NOTE: for " + ambiguous + " pair(s) the same words occur in several rows with "
+                            + "different tags and nothing yet tells which row is which (taggedSourceCandidates in get_segments), so "
+                            + "they were staged by their words. On delivery each row gets a translation only in its own tags.")
+                        + (respaced == 0 ? "" : " " + respaced + " target(s) had trailing whitespace removed, at the end or just "
+                            + "before the tags they end with: memoQ adds the source's own when it writes the row, so it is never "
+                            + "needed in a staged target.")
                         + (untaggedTargets == 0 ? "" : " WARNING: " + untaggedTargets + " pair(s) are for rows whose source has "
-                            + "inline tags in memoQ, but the target has none. They will be delivered without tags and memoQ will "
-                            + "flag them. get_segments shows such a row's tagged source as taggedSource: copy its tags into the "
-                            + "target and stage it again.")
+                            + "inline tags inside its text in memoQ, but the target has none. They will be delivered without those "
+                            + "tags and memoQ will flag them. get_segments shows such a row's tagged source as taggedSource: copy "
+                            + "its tags into the target and stage it again.")
+                        + (sameWords.Count == 0 ? "" : " WARNING: " + sameWords.Count + " pair(s) have the same words as another "
+                            + "staged pair whose target has different tags, and at least one of the two was staged without tags in "
+                            + "its source (" + string.Join(", ", sameWords.Distinct().Take(3).Select(w => "\u201c" + Truncate(w, 40) + "\u201d"))
+                            + "). The same words occur in rows with different tags; stage each by partId so each row gets its own. "
+                            + "get_staged shows them with variants above 1.")
                         + (tagProblems == null ? "" : " WARNING: " + tagProblems
                             + " get_segments shows a row's tags as memoQ sends them, as taggedSource.")
                         + (missing == null ? "" : " WARNING: " + missing)
@@ -889,6 +1012,12 @@ namespace Supervertaler.MemoQ.Core
                 {
                     PartId = p.PartId, DocumentName = p.DocumentName,
                     Source = p.Source, Verdict = p.Verdict
+                }).ToArray(),
+                TagIssues = r.TotalTagProblems,
+                TagProblems = r.TagProblems.Select(p => new StagedTagProblemBody
+                {
+                    PartId = p.PartId, Sentence = p.Sentence == 0 ? (int?)null : p.Sentence, DocumentName = p.DocumentName,
+                    TaggedSource = p.TaggedSource, StagedTarget = p.StagedTarget, Note = p.Note
                 }).ToArray()
             }));
         }
@@ -900,12 +1029,14 @@ namespace Supervertaler.MemoQ.Core
             var compact = Query(ctx)["compact"] == "1" || Query(ctx)["compact"] == "true";
             var neverServed = Query(ctx)["neverServed"] == "1" || Query(ctx)["neverServed"] == "true";
             var contains = Query(ctx)["sourceContains"];
+            var tagIssues = Query(ctx)["tagIssues"] == "1" || Query(ctx)["tagIssues"] == "true";
 
             var all = StagedTranslations.Snapshot(null);
             var total = all.Count;
 
             var filtered = all.AsEnumerable();
             if (neverServed) filtered = filtered.Where(e => e.TimesServed == 0);
+            if (tagIssues) filtered = filtered.Where(e => e.TagNote != null);
             if (!string.IsNullOrEmpty(contains))
                 filtered = filtered.Where(e => (e.Source ?? "").IndexOf(contains, StringComparison.OrdinalIgnoreCase) >= 0);
 
@@ -926,7 +1057,12 @@ namespace Supervertaler.MemoQ.Core
                     Target = compact ? null : e.Target,
                     Label = compact ? null : e.Label,
                     TimesServed = e.TimesServed,
-                    StagedUtc = compact ? null : e.StagedUtc.ToString("o")
+                    StagedUtc = compact ? null : e.StagedUtc.ToString("o"),
+                    PartId = e.PartId,
+                    // The same words staged more than once, with different tags:
+                    // each is its own entry, and this says how many there are.
+                    Variants = e.Variants > 1 ? e.Variants : (int?)null,
+                    TagNote = e.TagNote
                 }).ToArray()
             }));
         }
@@ -2384,7 +2520,12 @@ namespace Supervertaler.MemoQ.Core
             if (rows == null) { TryWrite(ctx, 409, Json(new ErrorBody { Error = problem })); return; }
 
             var limit = Math.Min(200, ParseInt(Query(ctx)["limit"], 50));
-            var result = QaChecks.Run(type, rows, limit, TermbaseSelection.CurrentProject);
+
+            // The tag check works on memoQ's own tags, row by row; the others on
+            // the live view's paragraphs.
+            var result = type == "tags"
+                ? QaChecks.RunTags(LiveRows.Build(rows, LiveRows.RowsFor(doc, PreviewStore.Documents())), limit)
+                : QaChecks.Run(type, rows, limit, TermbaseSelection.CurrentProject);
 
             TryWrite(ctx, 200, Json(new QaBody
             {
@@ -2630,12 +2771,48 @@ namespace Supervertaler.MemoQ.Core
             [DataMember(Name = "isActive", EmitDefaultValue = false)] public bool? IsActive { get; set; }
 
             /// <summary>
+            /// The different tagged forms the row could have, when the same
+            /// words occur in several rows and nothing tells which is this one.
+            /// Given in place of <see cref="TaggedSource"/>, never beside it.
+            /// </summary>
+            [DataMember(Name = "taggedSourceCandidates", EmitDefaultValue = false)] public string[] TaggedSourceCandidates { get; set; }
+
+            /// <summary>What the plugin last handed memoQ for the row, tags included. The translator may have changed it since.</summary>
+            [DataMember(Name = "delivered", EmitDefaultValue = false)] public string Delivered { get; set; }
+
+            /// <summary>What was done about a staged translation's tags when it was delivered to this row.</summary>
+            [DataMember(Name = "tagNote", EmitDefaultValue = false)] public string TagNote { get; set; }
+
+            /// <summary>The grid rows of a paragraph memoQ splits, once it has asked about them.</summary>
+            [DataMember(Name = "sentences", EmitDefaultValue = false)] public SentenceBody[] Sentences { get; set; }
+
+            /// <summary>
             /// memoQ's state for the row, in words: not started, pre-translated,
             /// partially edited, confirmed, proofread, machine translated,
             /// rejected. Absent when memoQ did not say, which is every row of a
             /// live-view document and every row captured through terminology
             /// lookups rather than translation requests.
             /// </summary>
+            [DataMember(Name = "status", EmitDefaultValue = false)] public string Status { get; set; }
+        }
+
+        /// <summary>One grid row of a paragraph the live view delivers whole.</summary>
+        [DataContract]
+        internal class SentenceBody
+        {
+            /// <summary>1-based, within the paragraph: what stage_translations takes as 'sentence'.</summary>
+            [DataMember(Name = "sentence")] public int Sentence { get; set; }
+            [DataMember(Name = "source")] public string Source { get; set; }
+            [DataMember(Name = "sourceStart")] public int SourceStart { get; set; }
+            [DataMember(Name = "sourceLength")] public int SourceLength { get; set; }
+            [DataMember(Name = "taggedSource", EmitDefaultValue = false)] public string TaggedSource { get; set; }
+            [DataMember(Name = "taggedSourceCandidates", EmitDefaultValue = false)] public string[] TaggedSourceCandidates { get; set; }
+
+            /// <summary>False for text memoQ has not asked about (filled from a TM, or not requested yet); absent otherwise.</summary>
+            [DataMember(Name = "requested", EmitDefaultValue = false)] public bool? Requested { get; set; }
+            [DataMember(Name = "staged", EmitDefaultValue = false)] public string Staged { get; set; }
+            [DataMember(Name = "delivered", EmitDefaultValue = false)] public string Delivered { get; set; }
+            [DataMember(Name = "tagNote", EmitDefaultValue = false)] public string TagNote { get; set; }
             [DataMember(Name = "status", EmitDefaultValue = false)] public string Status { get; set; }
         }
 
@@ -2704,6 +2881,14 @@ namespace Supervertaler.MemoQ.Core
             /// </summary>
             [DataMember(Name = "partId")] public string PartId { get; set; }
 
+            /// <summary>
+            /// Which grid row of the paragraph, 1-based, as get_segments numbers
+            /// its sentences. Only with <see cref="PartId"/>, and only for a
+            /// paragraph memoQ splits: the pair is then staged for that row, in
+            /// memoQ's own form of it.
+            /// </summary>
+            [DataMember(Name = "sentence", EmitDefaultValue = false)] public int? Sentence { get; set; }
+
             [DataMember(Name = "source")] public string Source { get; set; }
             [DataMember(Name = "target")] public string Target { get; set; }
         }
@@ -2720,6 +2905,21 @@ namespace Supervertaler.MemoQ.Core
             [DataMember(Name = "note")] public string Note { get; set; }
             [DataMember(Name = "documents")] public StagedVerifyDocumentBody[] Documents { get; set; }
             [DataMember(Name = "problems")] public StagedVerifyRowBody[] Problems { get; set; }
+
+            /// <summary>Rows answered from a staged translation whose tags were not that row's own. Apart from the counts above, which compare words.</summary>
+            [DataMember(Name = "tagIssues")] public int TagIssues { get; set; }
+            [DataMember(Name = "tagProblems")] public StagedTagProblemBody[] TagProblems { get; set; }
+        }
+
+        [DataContract]
+        internal class StagedTagProblemBody
+        {
+            [DataMember(Name = "partId")] public string PartId { get; set; }
+            [DataMember(Name = "sentence", EmitDefaultValue = false)] public int? Sentence { get; set; }
+            [DataMember(Name = "documentName")] public string DocumentName { get; set; }
+            [DataMember(Name = "taggedSource")] public string TaggedSource { get; set; }
+            [DataMember(Name = "stagedTarget")] public string StagedTarget { get; set; }
+            [DataMember(Name = "note")] public string Note { get; set; }
         }
 
         [DataContract]
@@ -2761,6 +2961,9 @@ namespace Supervertaler.MemoQ.Core
             [DataMember(Name = "label")] public string Label { get; set; }
             [DataMember(Name = "timesServed")] public int TimesServed { get; set; }
             [DataMember(Name = "stagedUtc")] public string StagedUtc { get; set; }
+            [DataMember(Name = "partId", EmitDefaultValue = false)] public string PartId { get; set; }
+            [DataMember(Name = "variants", EmitDefaultValue = false)] public int? Variants { get; set; }
+            [DataMember(Name = "tagNote", EmitDefaultValue = false)] public string TagNote { get; set; }
         }
 
         [DataContract]

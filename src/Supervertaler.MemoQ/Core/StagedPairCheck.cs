@@ -50,24 +50,41 @@ namespace Supervertaler.MemoQ.Core
                 var target = pair.Value ?? "";
                 if (source.Length == 0) continue;
 
-                var sourceTags = Names(source);
-                var targetTags = Names(target);
-
-                if (sourceTags.Count != targetTags.Count)
+                // memoQ's own tags, by number, kind and count - a pair is not a
+                // single tag and tag 1 is not tag 0, whatever their names say.
+                // Only against a source that has them: one staged from the live
+                // view's text has none to compare with, and its target may
+                // rightly carry the row's tags.
+                var said = new List<string>();
+                if (TagShape.HasInline(source))
                 {
-                    found.Add(Short(source) + ": source has " + sourceTags.Count
-                        + " tag(s), target has " + targetTags.Count);
-                    continue;
+                    var fit = TagShape.Fit(source, target);
+                    if (!fit.Valid) said.Add("the target has inline tags that are not this source's");
+                    else if (fit.Missing > 0) said.Add("the target leaves out " + fit.Missing + " of the source's " + fit.SourceTags + " inline tag(s)");
                 }
 
-                var missing = sourceTags.Except(targetTags).ToList();
-                var added = targetTags.Except(sourceTags).ToList();
+                // A special character may be written as its tag or as itself;
+                // left out altogether, it is gone from the translator's file.
+                var chars = TagShape.MissingSpecialChars(source, target);
+                if (chars.Count > 0) said.Add("the target leaves out special character(s) " + string.Join(" ", chars));
 
-                if (missing.Count > 0 || added.Count > 0)
-                    found.Add(Short(source) + ": tags differ by name ("
-                        + (missing.Count > 0 ? "missing " + string.Join(", ", missing) : "")
-                        + (missing.Count > 0 && added.Count > 0 ? "; " : "")
-                        + (added.Count > 0 ? "unexpected " + string.Join(", ", added) : "") + ")");
+                // Anything else (<b>, <t1>): the name is the identity.
+                var sourceTags = Names(source);
+                var targetTags = Names(target);
+                if (sourceTags.Count != targetTags.Count)
+                    said.Add("source has " + sourceTags.Count + " formatting marker(s), target has " + targetTags.Count);
+                else
+                {
+                    var missing = sourceTags.Except(targetTags).ToList();
+                    var added = targetTags.Except(sourceTags).ToList();
+                    if (missing.Count > 0 || added.Count > 0)
+                        said.Add("markers differ by name ("
+                            + (missing.Count > 0 ? "missing " + string.Join(", ", missing) : "")
+                            + (missing.Count > 0 && added.Count > 0 ? "; " : "")
+                            + (added.Count > 0 ? "unexpected " + string.Join(", ", added) : "") + ")");
+                }
+
+                if (said.Count > 0) found.Add(Short(source) + ": " + string.Join("; ", said));
             }
 
             return found;
@@ -107,9 +124,11 @@ namespace Supervertaler.MemoQ.Core
             return !string.Equals(target, TrimTrailingWhitespace(target), StringComparison.Ordinal);
         }
 
+        /// <summary>The markers that are not memoQ's inline tags or special characters, by name.</summary>
         private static List<string> Names(string text)
         {
-            return TagMarker.Matches(text ?? "").Cast<Match>().Select(m => m.Groups[1].Value).ToList();
+            return TagMarker.Matches(text ?? "").Cast<Match>().Select(m => m.Groups[1].Value)
+                .Where(n => n != "inline_tag" && n != "spec_char").ToList();
         }
 
         /// <summary>A sentence naming the problems, or null when there are none.</summary>

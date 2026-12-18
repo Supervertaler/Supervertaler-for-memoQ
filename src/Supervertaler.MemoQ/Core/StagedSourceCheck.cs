@@ -50,8 +50,15 @@ namespace Supervertaler.MemoQ.Core
             try
             {
                 foreach (var document in CaptureStore.Snapshot())
+                {
                     foreach (var source in document.Sources)
                         if (!string.IsNullOrEmpty(source)) requested.Add(source);
+
+                    // And row by row: a pair staged by row id carries that
+                    // row's own tagged source.
+                    foreach (var row in CaptureStore.RowsOf(document.Key))
+                        if (!string.IsNullOrEmpty(row.Source)) requested.Add(row.Source);
+                }
 
                 foreach (var part in PreviewStore.Documents()
                              .SelectMany(d => PreviewStore.Rows(d.DocumentGuid)))

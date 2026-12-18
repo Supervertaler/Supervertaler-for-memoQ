@@ -18,12 +18,18 @@ namespace Supervertaler.MemoQ.Core
     /// the counts are always returned, the rows are capped, and the rows it
     /// returns are the problems rather than the successes.</para>
     ///
-    /// <para><b>Paragraphs, not grid rows.</b> The live view delivers paragraphs,
-    /// and memoQ asks for translations per sentence. A paragraph that memoQ splits
-    /// therefore reads as "not staged" here even when its sentences were staged
-    /// individually. That is not a defect of this check, it is the same paragraph
-    /// versus row gap that loses translations in the first place, and the check
-    /// says so in its note rather than pretending otherwise.</para>
+    /// <para><b>Paragraphs, judged by their rows.</b> The live view delivers
+    /// paragraphs, and memoQ asks for translations per grid row. Once memoQ has
+    /// asked about a paragraph's rows (<see cref="LiveRows"/>), each row is
+    /// looked up on its own and the paragraph matches when every staged row's
+    /// translation is in its target. A paragraph memoQ splits but has not asked
+    /// about yet still reads as "not staged"; the note says so.</para>
+    ///
+    /// <para><b>Words, not tags.</b> The live view's target has none of memoQ's
+    /// tags, and a staged target has them, so comparing the two strings called
+    /// 119 correct rows of one job "differs". The words are compared; what was
+    /// done about a row's tags when it was delivered is reported separately, as
+    /// <see cref="Result.TagProblems"/>.</para>
     /// </summary>
     internal static class StagingVerdict
     {
@@ -34,8 +40,19 @@ namespace Supervertaler.MemoQ.Core
             public string DocumentName;
             public string Source;
 
-            /// <summary>matches, differs, empty, or not_staged.</summary>
+            /// <summary>matches, differs, empty, partly_staged, not_staged or not_staged_and_empty.</summary>
             public string Verdict;
+        }
+
+        /// <summary>A row whose staged translation was delivered with its tags changed, incomplete, or not at all.</summary>
+        public sealed class TagProblem
+        {
+            public string PartId;
+            public int Sentence;
+            public string DocumentName;
+            public string TaggedSource;
+            public string StagedTarget;
+            public string Note;
         }
 
         public sealed class Document
@@ -51,6 +68,9 @@ namespace Supervertaler.MemoQ.Core
             public List<Row> Problems = new List<Row>();
             public int TotalRows, TotalMatches, TotalDiffers, TotalEmpty, TotalNotStaged;
             public bool Truncated;
+
+            public List<TagProblem> TagProblems = new List<TagProblem>();
+            public int TotalTagProblems;
         }
 
         /// <summary>
@@ -61,24 +81,40 @@ namespace Supervertaler.MemoQ.Core
         {
             var result = new Result();
 
-            foreach (var document in PreviewStore.Documents())
+            var open = PreviewStore.Documents();
+            foreach (var document in open)
             {
                 if (onlyDocument.HasValue && document.DocumentGuid != onlyDocument.Value) continue;
 
                 var pair = (document.SourceLangCode ?? "?") + "-" + (document.TargetLangCode ?? "?");
                 var summary = new Document { Name = document.DocumentName, Guid = document.DocumentGuid };
 
-                foreach (var row in PreviewStore.Rows(document.DocumentGuid))
+                foreach (var paragraph in LiveRows.For(document, open))
                 {
+                    var row = paragraph.Part;
                     summary.Rows++;
 
-                    var staged = StagedTranslations.TryGetPeek(row.Source, pair)?.Target;
-                    var target = row.Target ?? "";
-                    string verdict;
+                    var target = LiveRows.Words(row.Target);
+                    var verdict = VerdictFor(paragraph, pair, target);
 
-                    if (staged == null) verdict = target.Length == 0 ? "not_staged_and_empty" : "not_staged";
-                    else if (target.Length == 0) verdict = "empty";
-                    else verdict = string.Equals(target, staged, StringComparison.Ordinal) ? "matches" : "differs";
+                    for (var n = 0; n < paragraph.Sentences.Count; n++)
+                    {
+                        var held = paragraph.Sentences[n].Row;
+                        if (held?.TagNote == null) continue;
+
+                        result.TotalTagProblems++;
+                        if (result.TagProblems.Count < maxProblems)
+                            result.TagProblems.Add(new TagProblem
+                            {
+                                PartId = row.PartId,
+                                Sentence = paragraph.Sentences.Count > 1 ? n + 1 : 0,
+                                DocumentName = document.DocumentName,
+                                TaggedSource = held.Source,
+                                StagedTarget = held.StagedTarget,
+                                Note = held.TagNote
+                            });
+                        else result.Truncated = true;
+                    }
 
                     switch (verdict)
                     {
@@ -115,8 +151,66 @@ namespace Supervertaler.MemoQ.Core
             return result;
         }
 
+        /// <summary>
+        /// One paragraph against what is staged, by its words.
+        /// <paramref name="target"/> is the paragraph's target, as words.
+        /// </summary>
+        private static string VerdictFor(LiveRows.Paragraph paragraph, string pair, string target)
+        {
+            // Each row memoQ asked about on its own; a paragraph nothing is
+            // known about, by its whole text.
+            var sources = paragraph.Sentences.Count > 0
+                ? paragraph.Sentences.Select(s => s.LookupSource).ToList()
+                : new List<string> { paragraph.Part.Source };
+
+            int staged = 0, landed = 0;
+            foreach (var source in sources)
+            {
+                var variants = StagedTranslations.VariantsOf(source, pair);
+                if (variants.Count == 0) continue;
+                staged++;
+
+                // Any variant of these words counts: which one a row was given
+                // depends on its tags, and the words are what is compared here.
+                if (variants.Any(v => Lands(LiveRows.Words(v.Target), target, sources.Count == 1))) landed++;
+            }
+
+            if (staged == 0)
+            {
+                // Staged by the paragraph's whole text, which memoQ then split.
+                var whole = paragraph.Sentences.Count > 1
+                    ? StagedTranslations.VariantsOf(paragraph.Part.Source, pair) : null;
+                if (whole == null || whole.Count == 0) return target.Length == 0 ? "not_staged_and_empty" : "not_staged";
+                if (target.Length == 0) return "empty";
+                return whole.Any(v => Lands(LiveRows.Words(v.Target), target, true)) ? "matches" : "differs";
+            }
+
+            if (target.Length == 0) return "empty";
+            if (landed < staged) return "differs";
+            return staged < sources.Count ? "partly_staged" : "matches";
+        }
+
+        /// <summary>Whether a staged translation is what the target says: the whole of it, or for one row of several, part of it.</summary>
+        private static bool Lands(string staged, string target, bool whole)
+        {
+            if (staged.Length == 0) return false;
+            return whole
+                ? string.Equals(staged, target, StringComparison.Ordinal)
+                : target.IndexOf(staged, StringComparison.Ordinal) >= 0;
+        }
+
         /// <summary>A sentence a person can act on, rather than four numbers.</summary>
         public static string Note(Result r)
+        {
+            var note = WordsNote(r);
+            if (r.TotalTagProblems == 0) return note;
+
+            return note + " Separately, " + r.TotalTagProblems + " row(s) were answered from a staged translation whose tags "
+                 + "were not that row's own: see tagProblems, which says for each whether its tags were rebuilt from the row, "
+                 + "left out, or the translation was not delivered. Stage those rows again with the tags of their taggedSource.";
+        }
+
+        private static string WordsNote(Result r)
         {
             if (r.TotalRows == 0)
                 return "No live document. Open the project in memoQ with the Supervertaler preview tool connected.";
@@ -126,16 +220,16 @@ namespace Supervertaler.MemoQ.Core
                      + "shape of a Pre-translate that cleared them. Check those first.";
 
             if (r.TotalNotStaged > 0)
-                return r.TotalNotStaged + " row(s) have nothing staged against their paragraph text. Some of those "
-                     + "are real gaps; others are paragraphs memoQ splits into several grid rows, where the sentences "
-                     + "were staged individually and will land correctly. Run Pre-translate once and read the "
-                     + "captured-requests document to tell the two apart.";
+                return r.TotalNotStaged + " row(s) have nothing staged, or not for every sentence (partly_staged). Some of "
+                     + "those are real gaps; others are paragraphs memoQ splits into several grid rows that it has not asked "
+                     + "about yet, so their sentences cannot be looked up one by one. Run Pre-translate once: get_segments "
+                     + "then lists each such paragraph's sentences, and this check judges them row by row.";
 
             if (r.TotalDiffers > 0)
-                return r.TotalDiffers + " row(s) differ from what was staged, which usually means somebody edited "
-                     + "them in memoQ after the fact. That is normal on a reviewed document.";
+                return r.TotalDiffers + " row(s) differ in their WORDS from what was staged (tags are not compared here), "
+                     + "which usually means somebody edited them in memoQ after the fact. That is normal on a reviewed document.";
 
-            return "Every live row carries the staged translation.";
+            return "Every live row carries the words of its staged translation.";
         }
 
         private static string Short(string text)

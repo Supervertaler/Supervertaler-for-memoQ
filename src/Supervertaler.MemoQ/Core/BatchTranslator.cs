@@ -33,19 +33,6 @@ namespace Supervertaler.MemoQ.Core
     internal static class BatchTranslator
     {
         /// <summary>
-        /// Said on the Info line of a staged translation matched only once tags and
-        /// escapes were set aside, when memoQ's source has inline tags and the
-        /// staged target has none: memoQ will flag the missing tags, and the
-        /// translator should know why. Empty otherwise.
-        /// </summary>
-        internal static string StagedTagNote(bool loose, string taggedSource, string target)
-        {
-            if (!loose || !StagedTranslations.HasTags(taggedSource) || StagedTranslations.HasTags(target)) return "";
-            PluginLog.Write("staged: served without inline tags - the staged target carries none of the source's");
-            return "; inline tags not placed";
-        }
-
-        /// <summary>
         /// Translates an array of segments, in chunks.
         ///
         /// A failed chunk falls back to translating its segments one at a time
@@ -93,7 +80,8 @@ namespace Supervertaler.MemoQ.Core
             Segment[] tmSources = null,
             Segment[] tmTargets = null,
             Func<int, int?> statusOf = null,
-            LookupOrigin origin = LookupOrigin.Unknown)
+            LookupOrigin origin = LookupOrigin.Unknown,
+            Func<int, Guid> rowIdOf = null)
         {
             var results = new TranslationResult[segments.Length];
             var batchSize = Math.Max(1, Math.Min(100, context.General.BatchSize));
@@ -125,24 +113,52 @@ namespace Supervertaler.MemoQ.Core
             // calls — Claude already did the work, this run just delivers it.
             var langPair = (context.SourceLangCode ?? "?") + "-" + (context.TargetLangCode ?? "?");
             var servedFromStaging = 0;
+            var withheld = 0;
+
+            // Captured in the request's own order, which is the document's.
+            // Until 2026-12-18 this happened inside the loop below, which runs
+            // backwards, so every request's rows were listed last row first.
+            var taggedOf = new string[segments.Length];
+            foreach (var i in pending)
+            {
+                taggedOf[i] = TagBridge.ToTaggedText(segments[i]);
+                CaptureStore.Record(context, taggedOf[i], statusOf?.Invoke(i));
+            }
+
+            // Each row under memoQ's own id for it, with its place in the
+            // request: two rows with the same words are then two rows.
+            var documentKey = context.MemoryKey;
+            if (rowIdOf != null)
+            {
+                var seen = new List<CaptureStore.RowSeen>(segments.Length);
+                for (var i = 0; i < segments.Length; i++)
+                {
+                    if (segments[i] == null || segments[i].IsEmptyText) continue;
+                    seen.Add(new CaptureStore.RowSeen
+                    {
+                        Id = rowIdOf(i),
+                        Source = taggedOf[i] ?? TagBridge.ToTaggedText(segments[i]),
+                        Status = statusOf?.Invoke(i),
+                        Index = i
+                    });
+                }
+                CaptureStore.RecordRows(documentKey, context.SourceLangCode, context.TargetLangCode, seen);
+            }
+
             for (var k = pending.Count - 1; k >= 0; k--)
             {
                 var i = pending[k];
-                var tagged = TagBridge.ToTaggedText(segments[i]);
-                CaptureStore.Record(context, tagged, statusOf?.Invoke(i));
+                var staged = StagedServing.TryServe(
+                    segments[i], taggedOf[i], langPair, documentKey, rowIdOf == null ? Guid.Empty : rowIdOf(i));
+                if (staged == null) continue;
 
-                var staged = StagedTranslations.TryGet(tagged, langPair, out var loose);
-                if (staged != null)
-                {
-                    results[i] = new TranslationResult
-                    {
-                        Translation = TagBridge.FromTaggedText(staged.Target, segments[i]),
-                        Info = staged.Label + " (staged via Supervertaler MCP" + StagedTagNote(loose, tagged, staged.Target) + ")"
-                    };
-                    pending.RemoveAt(k);
-                    servedFromStaging++;
-                }
+                results[i] = staged;
+                pending.RemoveAt(k);
+                if (staged.Exception == null) servedFromStaging++; else withheld++;
             }
+
+            if (withheld > 0)
+                PluginLog.Write($"batch: {withheld} staged translation(s) not delivered - written for rows with other tags");
 
             if (servedFromStaging > 0)
                 PluginLog.Write($"batch: {servedFromStaging} segment(s) served from staging, {pending.Count} left for the model");

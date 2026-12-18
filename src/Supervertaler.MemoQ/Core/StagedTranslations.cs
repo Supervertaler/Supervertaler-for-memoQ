@@ -23,8 +23,8 @@ namespace Supervertaler.MemoQ.Core
     /// one lock and a dictionary miss.
     ///
     /// Keyed on normalised source text + language pair, not on segment numbers:
-    /// memoQ never tells a plugin which row it is asking for, so text is the
-    /// only join there is.
+    /// a staged pair is written before memoQ has asked about its row, so text is
+    /// the only join there is.
     ///
     /// <para>Two keys per entry. The EXACT one is the text as staged. The LOOSE
     /// one is that text with inline tags removed and XML escapes undone, because
@@ -33,6 +33,18 @@ namespace Supervertaler.MemoQ.Core
     /// 31 of 501 rows had inline tags, never matched what was staged for them, and
     /// quietly went to the model instead. A request is looked up exactly first,
     /// then loosely.</para>
+    ///
+    /// <para>Several entries may share one loose key. A file repeats the same
+    /// words with different tags - a table-of-contents entry and the heading it
+    /// links to - and until 2026-12-18 the last one staged took the slot, so one
+    /// row's tags were served to the other. Each is now kept, and a request
+    /// takes the one whose source is its own, then one whose source has the same
+    /// tag pattern, then one staged without tags. What is done when only
+    /// another row's translation is there is <see cref="TagShape.PlanFor"/>'s
+    /// business.</para>
+    ///
+    /// <para>Held in memory only, for as long as memoQ runs. Nothing is written
+    /// to disk, so there is no stored format to keep readable.</para>
     /// </summary>
     internal static class StagedTranslations
     {
@@ -44,15 +56,49 @@ namespace Supervertaler.MemoQ.Core
             public string LangPair;
             public DateTime StagedUtc;
             public int TimesServed;
+
+            /// <summary>The live row it was staged for, when it was staged by row id: the part id, with "#n" for sentence n of it.</summary>
+            public string PartId;
+
+            /// <summary>What was done about its tags the last time memoQ asked for it; null when nothing needed doing.</summary>
+            public string TagNote;
+
+            /// <summary>How many staged entries have these words, this one included. Filled in copies.</summary>
+            public int Variants;
+
+            internal string ExactKey, LooseKey, Shape;
+            internal long Order;
+        }
+
+        /// <summary>One pair to stage.</summary>
+        internal sealed class Pair
+        {
+            public string Source, Target, PartId;
+        }
+
+        /// <summary>How a request found its entry.</summary>
+        internal enum Match
+        {
+            None,
+            /// <summary>The entry's source is the request, character for character.</summary>
+            Exact,
+            /// <summary>Same words, same tag pattern.</summary>
+            Shape,
+            /// <summary>Same words, staged without tags.</summary>
+            Words,
+            /// <summary>Same words, staged for a row with different tags.</summary>
+            OtherRow
         }
 
         private static readonly object _lock = new object();
         private static readonly Dictionary<string, Entry> _entries =
             new Dictionary<string, Entry>(StringComparer.Ordinal);
 
-        /// <summary>The same entries by their loose key; the last one staged wins.</summary>
-        private static readonly Dictionary<string, Entry> _loose =
-            new Dictionary<string, Entry>(StringComparer.Ordinal);
+        /// <summary>The same entries by their loose key: every variant of the same words.</summary>
+        private static readonly Dictionary<string, List<Entry>> _loose =
+            new Dictionary<string, List<Entry>>(StringComparer.Ordinal);
+
+        private static long _order;
 
         // A tag starts with a letter or "/": memoQ's XML escapes a literal "<" as
         // "&lt;", and the live link's "a < b" must survive as text, not be cut out.
@@ -93,29 +139,72 @@ namespace Supervertaler.MemoQ.Core
         public static int Stage(IEnumerable<KeyValuePair<string, string>> pairs, string langPair, string label)
         {
             if (pairs == null) return 0;
+            return Stage(pairs.Select(p => new Pair { Source = p.Key, Target = p.Value }), langPair, label, null);
+        }
+
+        /// <summary>
+        /// Stage a batch. Returns how many were accepted.
+        /// <paramref name="sameWordsOtherTags"/>, when given, receives the words
+        /// of each pair that now shares them with a staged pair whose target has
+        /// different tags, where one of the two was staged WITHOUT tags in its
+        /// source: nothing then says which row each is for.
+        /// </summary>
+        public static int Stage(IEnumerable<Pair> pairs, string langPair, string label, List<string> sameWordsOtherTags)
+        {
+            if (pairs == null) return 0;
 
             var accepted = 0;
             lock (_lock)
             {
                 foreach (var pair in pairs)
                 {
-                    if (string.IsNullOrWhiteSpace(pair.Key) || pair.Value == null) continue;
-                    if (_entries.Count >= MaxEntries && !_entries.ContainsKey(KeyOf(pair.Key, langPair))) continue;
+                    if (pair == null || string.IsNullOrWhiteSpace(pair.Source) || pair.Target == null) continue;
+
+                    var exactKey = KeyOf(pair.Source, langPair);
+                    _entries.TryGetValue(exactKey, out var old);
+                    if (old == null && _entries.Count >= MaxEntries) continue;
 
                     var entry = new Entry
                     {
-                        Source = pair.Key,
-                        Target = pair.Value,
+                        Source = pair.Source,
+                        Target = pair.Target,
                         Label = string.IsNullOrWhiteSpace(label) ? "staged" : label.Trim(),
                         LangPair = langPair,
-                        StagedUtc = DateTime.UtcNow
+                        StagedUtc = DateTime.UtcNow,
+                        PartId = pair.PartId,
+                        ExactKey = exactKey,
+                        LooseKey = KeyOf(Loose(pair.Source), langPair),
+                        Shape = TagShape.Of(pair.Source),
+                        Order = ++_order
                     };
-                    _entries[KeyOf(pair.Key, langPair)] = entry;
-                    _loose[KeyOf(Loose(pair.Key), langPair)] = entry;
+
+                    // Staged again: the new one replaces the old in both indexes.
+                    if (old != null) Unindex(old);
+
+                    _entries[exactKey] = entry;
+                    if (!_loose.TryGetValue(entry.LooseKey, out var variants))
+                        _loose[entry.LooseKey] = variants = new List<Entry>(1);
+                    variants.Add(entry);
                     accepted++;
+
+                    if (sameWordsOtherTags != null && variants.Count > 1)
+                    {
+                        var mine = TagShape.Of(entry.Target);
+                        var clash = variants.Any(v => !ReferenceEquals(v, entry)
+                            && (!HasTags(v.Source) || !HasTags(entry.Source))
+                            && !string.Equals(TagShape.Of(v.Target), mine, StringComparison.Ordinal));
+                        if (clash) sameWordsOtherTags.Add(Loose(entry.Source).Trim());
+                    }
                 }
             }
             return accepted;
+        }
+
+        private static void Unindex(Entry entry)
+        {
+            if (!_loose.TryGetValue(entry.LooseKey, out var variants)) return;
+            variants.Remove(entry);
+            if (variants.Count == 0) _loose.Remove(entry.LooseKey);
         }
 
         /// <summary>The staged translation for this source, or null. Serving marks it delivered but keeps it — memoQ asks repeatedly.</summary>
@@ -132,7 +221,8 @@ namespace Supervertaler.MemoQ.Core
         {
             lock (_lock)
             {
-                var entry = Find(source, langPair, out loose);
+                var entry = Find(source, langPair, out var how);
+                loose = how != Match.Exact && how != Match.None;
                 if (entry != null) entry.TimesServed++;
                 return entry;
             }
@@ -141,31 +231,79 @@ namespace Supervertaler.MemoQ.Core
         /// <summary>Like <see cref="TryGet(string,string)"/> but without counting a delivery — for listings.</summary>
         public static Entry TryGetPeek(string source, string langPair)
         {
-            lock (_lock) return Find(source, langPair, out _);
-        }
-
-        private static Entry Find(string source, string langPair, out bool loose)
-        {
-            loose = false;
-            if (_entries.TryGetValue(KeyOf(source, langPair), out var exact)) return exact;
-            if (_loose.TryGetValue(KeyOf(Loose(source), langPair), out var found))
-            {
-                loose = true;
-                return found;
-            }
-            return null;
+            return Find(source, langPair, out _);
         }
 
         /// <summary>
-        /// memoQ's own tagged form of each source it has asked about for this
-        /// language pair, by loose key - so a source taken from the live link can be
-        /// staged as memoQ will ask for it, and the assistant can be shown the tags.
+        /// The entry a request should be answered from, and how it was found.
+        /// Counts nothing: the caller says what became of it with
+        /// <see cref="NoteServed"/>.
+        /// </summary>
+        public static Entry Find(string source, string langPair, out Match how)
+        {
+            how = Match.None;
+            lock (_lock)
+            {
+                if (_entries.TryGetValue(KeyOf(source, langPair), out var exact))
+                {
+                    how = Match.Exact;
+                    return exact;
+                }
+
+                if (!_loose.TryGetValue(KeyOf(Loose(source), langPair), out var variants) || variants.Count == 0)
+                    return null;
+
+                // The newest of each kind: a pair staged again for the same row
+                // under another spelling of its source wins over the old one.
+                var shape = TagShape.Of(source);
+                Entry sameShape = null, untagged = null, other = null;
+                foreach (var v in variants)
+                {
+                    if (string.Equals(v.Shape, shape, StringComparison.Ordinal)) { if (sameShape == null || v.Order > sameShape.Order) sameShape = v; }
+                    else if (!HasTags(v.Source)) { if (untagged == null || v.Order > untagged.Order) untagged = v; }
+                    else if (other == null || v.Order > other.Order) other = v;
+                }
+
+                if (sameShape != null) { how = Match.Shape; return sameShape; }
+                if (untagged != null) { how = Match.Words; return untagged; }
+                how = Match.OtherRow;
+                return other;
+            }
+        }
+
+        /// <summary>Records what became of a request answered from <paramref name="entry"/>.</summary>
+        public static void NoteServed(Entry entry, bool delivered, string tagNote)
+        {
+            if (entry == null) return;
+            lock (_lock)
+            {
+                if (delivered) entry.TimesServed++;
+                entry.TagNote = tagNote;
+            }
+        }
+
+        /// <summary>Every staged entry with the words of <paramref name="source"/>, oldest first. Copies.</summary>
+        public static List<Entry> VariantsOf(string source, string langPair)
+        {
+            lock (_lock)
+            {
+                return _loose.TryGetValue(KeyOf(Loose(source), langPair), out var variants)
+                    ? variants.OrderBy(v => v.Order).Select(v => Copy(v, variants.Count)).ToList()
+                    : new List<Entry>();
+            }
+        }
+
+        /// <summary>
+        /// memoQ's own tagged forms of each source it has asked about for this
+        /// language pair, by loose key - every distinct one. The same words can
+        /// be requested with different tags, and until 2026-12-18 this kept only
+        /// the first, which is how one row came to be shown another row's tags.
         /// Built once per call: thousands of captured rows, not a lookup per row.
         /// Only forms that differ from their loose text are kept.
         /// </summary>
-        internal static Dictionary<string, string> CapturedTaggedForms(string langPair)
+        internal static Dictionary<string, List<string>> CapturedTaggedForms(string langPair)
         {
-            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            var map = new Dictionary<string, List<string>>(StringComparer.Ordinal);
             foreach (var doc in CaptureStore.Snapshot())
             {
                 // Whole pairs compared: memoQ's codes carry hyphens of their own
@@ -178,18 +316,21 @@ namespace Supervertaler.MemoQ.Core
                     var loose = Loose(tagged);
                     if (string.Equals(loose.Trim(), tagged.Trim(), StringComparison.Ordinal)) continue;
                     var key = KeyOf(loose, "");
-                    if (!map.ContainsKey(key)) map[key] = tagged;
+                    if (!map.TryGetValue(key, out var forms)) map[key] = forms = new List<string>(1);
+                    if (!forms.Contains(tagged)) forms.Add(tagged);
                 }
             }
             return map;
         }
 
-        /// <summary>memoQ's tagged form of <paramref name="source"/> from a <see cref="CapturedTaggedForms"/> map, or null.</summary>
-        internal static string TaggedFormOf(Dictionary<string, string> captured, string source)
+        /// <summary>memoQ's tagged forms of <paramref name="source"/> from a <see cref="CapturedTaggedForms"/> map; empty when none.</summary>
+        internal static List<string> TaggedFormsOf(Dictionary<string, List<string>> captured, string source)
         {
-            if (captured == null || captured.Count == 0 || string.IsNullOrEmpty(source)) return null;
-            return captured.TryGetValue(KeyOf(Loose(source), ""), out var tagged) ? tagged : null;
+            if (captured == null || captured.Count == 0 || string.IsNullOrEmpty(source)) return NoForms;
+            return captured.TryGetValue(KeyOf(Loose(source), ""), out var forms) ? forms : NoForms;
         }
+
+        private static readonly List<string> NoForms = new List<string>(0);
 
         public static List<Entry> Snapshot(string langPair)
         {
@@ -197,18 +338,36 @@ namespace Supervertaler.MemoQ.Core
             {
                 return _entries.Values
                     .Where(e => langPair == null || e.LangPair == langPair)
-                    .OrderBy(e => e.StagedUtc)
-                    .Select(e => new Entry
-                    {
-                        Source = e.Source,
-                        Target = e.Target,
-                        Label = e.Label,
-                        LangPair = e.LangPair,
-                        StagedUtc = e.StagedUtc,
-                        TimesServed = e.TimesServed
-                    })
+                    .OrderBy(e => e.Order)
+                    .Select(e => Copy(e, _loose.TryGetValue(e.LooseKey, out var variants) ? variants.Count : 1))
                     .ToList();
             }
+        }
+
+        /// <summary>How many pairs are staged, without copying them.</summary>
+        public static int Count
+        {
+            get { lock (_lock) return _entries.Count; }
+        }
+
+        private static Entry Copy(Entry e, int variants)
+        {
+            return new Entry
+            {
+                Source = e.Source,
+                Target = e.Target,
+                Label = e.Label,
+                LangPair = e.LangPair,
+                StagedUtc = e.StagedUtc,
+                TimesServed = e.TimesServed,
+                PartId = e.PartId,
+                TagNote = e.TagNote,
+                Variants = variants,
+                ExactKey = e.ExactKey,
+                LooseKey = e.LooseKey,
+                Shape = e.Shape,
+                Order = e.Order
+            };
         }
 
         public static int Clear()

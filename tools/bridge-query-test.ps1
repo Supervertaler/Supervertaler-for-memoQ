@@ -159,7 +159,7 @@ $pairs = New-Object 'System.Collections.Generic.List[System.Collections.Generic.
 $pairs.Add((New-Object 'System.Collections.Generic.KeyValuePair[string,string]' ('La sovranit' + $aGrave + ' digitale europea.'), 'European digital sovereignty.'))
 $pairs.Add((New-Object 'System.Collections.Generic.KeyValuePair[string,string]' 'Una tavola rotonda.', 'A round table.'))
 $a = [object[]]::new(3); $a[0] = $pairs.PSObject.BaseObject; $a[1] = 'ita-IT-eng-GB'; $a[2] = 'test'
-$staged.GetMethod('Stage', $Static).Invoke($null, $a) | Out-Null
+($staged.GetMethods($Static) | Where-Object { $_.Name -eq 'Stage' -and $_.GetParameters().Count -eq 3 }).Invoke($null, $a) | Out-Null
 $r = Call 'HandleStagedList' 'GET' ('/v1/staged?sourceContains=' + (Esc ('sovranit' + $aGrave)))
 Check 'sourceContains matches the accented word' ($r.Status -eq 200 -and $r.Body.Contains('"matched":1')) $r.Body
 $staged.GetMethod('Clear', $Static).Invoke($null, $null) | Out-Null

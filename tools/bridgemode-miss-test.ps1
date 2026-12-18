@@ -177,7 +177,7 @@ $stage = Tool 'stage_translations'
 Check ($null -ne $stage.inputSchema.properties.pairs.items.properties.partId) "a staged pair may name its row id"
 Check ($stage.description -match 'partId') "and the description tells the agent to prefer it"
 Check ($stage.description -match 'per GRID ROW|per sentence') "the paragraph-versus-row trap is stated"
-Check ($stage.description -match 'captured-requests') "and the two-phase procedure points at the ground truth"
+Check ($stage.description -match "view='requests'") "and the two-phase procedure points at the ground truth"
 
 $seg = Tool 'get_segments'
 # Not "the string never appears" - <b> and <t1> DO occur and the description
@@ -210,7 +210,7 @@ function Get3($s, $p) {
 function StagePairs($pairs, $lp) {
     $list = [Collections.Generic.List[Collections.Generic.KeyValuePair[string,string]]]::new()
     foreach ($k in $pairs.Keys) { $list.Add([Collections.Generic.KeyValuePair[string,string]]::new($k, $pairs[$k])) }
-    return $st.GetMethod('Stage', $B).Invoke($null, [object[]]@($list, $lp, 'test'))
+    return ($st.GetMethods($B) | Where-Object { $_.Name -eq 'Stage' -and $_.GetParameters().Count -eq 3 }).Invoke($null, [object[]]@($list, $lp, 'test'))
 }
 
 Check ((L 'Press <inline_tag id="0"/>Start<inline_tag id="1"/> now') -eq 'Press Start now') "Loose drops inline tags"
@@ -244,13 +244,13 @@ Check ($null -eq $r.Entry) "and nothing unrelated matches"
 $r = Get3 'Tom &amp; Jerry' $lp
 Check ($null -eq $r.Entry) "Clear empties the loose index too"
 
-# The Info line says so when the tags could not be placed.
-$note = $asm.GetType('Supervertaler.MemoQ.Core.BatchTranslator').GetMethod('StagedTagNote', $B)
-function Note($l, $s, $t) { return $note.Invoke($null, [object[]]@([bool]$l, [string]$s, [string]$t)) }
-Check ((Note $true 'a <inline_tag id="0"/> b' 'x y') -match 'tags not placed') "a loose match with untagged target is noted"
-Check ((Note $false 'a <inline_tag id="0"/> b' 'x y') -eq '') "  an exact match is not"
-Check ((Note $true 'a <inline_tag id="0"/> b' 'x <inline_tag id="0"/> y') -eq '') "  nor a target that carries tags"
-Check ((Note $true 'Tom &amp; Jerry' 'Tom en Jerry') -eq '') "  nor a loose match on escapes alone"
+# The Info line says so when the tags could not be placed. (The whole of this,
+# with real memoQ segments, is tools\tag-staging-test.ps1.)
+$planFor = $asm.GetType('Supervertaler.MemoQ.Core.TagShape').GetMethod('PlanFor', $B)
+function Note($s, $t) { return [string]$planFor.Invoke($null, [object[]]@([string]$s, [string]$t, $false)).Note }
+Check ((Note 'a <inline_tag id="0"/> b' 'x y') -match 'tags not placed') "a target without the tag inside the row's text is noted"
+Check ((Note 'a <inline_tag id="0"/> b' 'x <inline_tag id="0"/> y') -eq '') "  a target that carries it is not"
+Check ((Note 'Tom &amp; Jerry' 'Tom en Jerry') -eq '') "  nor a match on escapes alone"
 
 $seg2 = Tool 'get_segments'
 Check ($seg2.description -match 'taggedSource') "get_segments tells the agent where the tags are"

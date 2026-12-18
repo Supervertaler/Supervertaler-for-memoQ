@@ -69,6 +69,71 @@ namespace Supervertaler.MemoQ.Core
             /// unanswerable, because the plugin could not say which they were.</para>
             /// </summary>
             public Dictionary<string, int> StatusBySource = new Dictionary<string, int>(StringComparer.Ordinal);
+
+            /// <summary>
+            /// Each grid row memoQ has asked about, by memoQ's own id for it.
+            /// Not copied into snapshots; read with <see cref="RowsOf"/>.
+            /// </summary>
+            internal Dictionary<Guid, Row> Rows = new Dictionary<Guid, Row>();
+
+            /// <summary>How many rows are held by id.</summary>
+            public int RowCount;
+        }
+
+        /// <summary>
+        /// One grid row, as memoQ asked about it.
+        ///
+        /// <para><see cref="DocumentCapture.Sources"/> is keyed by text, so two
+        /// rows with the same words are one entry there, and "the tags of these
+        /// words" was whichever row came first. memoQ sends an id with every row
+        /// (<c>SegmentMetadata.SegmentID</c>), and a row kept under it has its
+        /// own tags whatever its words are.</para>
+        ///
+        /// <para>A request's rows are a contiguous slice of the document, so the
+        /// rows that arrived together are real neighbours: <see cref="Batch"/>
+        /// and <see cref="IndexInBatch"/> are what lets a row whose words occur
+        /// twice in the document be told from its double (see
+        /// <see cref="LiveRows"/>).</para>
+        /// </summary>
+        internal sealed class Row
+        {
+            public Guid Id;
+
+            /// <summary>The row's source as memoQ last sent it, tags included.</summary>
+            public string Source;
+
+            /// <summary>memoQ's state for the row, when it said.</summary>
+            public int? Status;
+
+            /// <summary>Order of first appearance, across the store.</summary>
+            public long Seq;
+
+            /// <summary>The largest request the row has arrived in, its place in it and that request's size.</summary>
+            public long Batch;
+            public int IndexInBatch, BatchSize;
+
+            /// <summary>What the plugin last handed memoQ for the row, as tagged text in the source's tag numbers; null when nothing.</summary>
+            public string Delivered;
+
+            /// <summary>Where that came from: the result's Info line.</summary>
+            public string DeliveredFrom;
+
+            /// <summary>What was done about a staged translation's tags for this row; null when nothing needed doing.</summary>
+            public string TagNote;
+
+            /// <summary>The staged translation that note is about, as it was staged.</summary>
+            public string StagedTarget;
+
+            internal Row Copy() => (Row)MemberwiseClone();
+        }
+
+        /// <summary>A row of one request, for <see cref="RecordRows"/>.</summary>
+        internal struct RowSeen
+        {
+            public Guid Id;
+            public string Source;
+            public int? Status;
+            public int Index;
         }
 
         private static readonly object _lock = new object();
@@ -82,6 +147,123 @@ namespace Supervertaler.MemoQ.Core
         /// </summary>
         private const int MaxSourcesPerDocument = 5000;
         private const int MaxDocuments = 50;
+
+        /// <summary>Rows by id, per document: as many as the live view holds parts.</summary>
+        private const int MaxRowsPerDocument = 50000;
+
+        private static long _seq, _batch;
+
+        /// <summary>
+        /// Records the rows of one request under memoQ's ids for them. Rows
+        /// without an id (a request with no metadata) are left out: there is
+        /// nothing to tell them apart by. The document is the one
+        /// <see cref="Record(EngineContext,string,int?)"/> files the same
+        /// request under.
+        /// </summary>
+        public static void RecordRows(string key, string sourceLangCode, string targetLangCode, IList<RowSeen> rows)
+        {
+            if (string.IsNullOrEmpty(key) || rows == null || rows.Count == 0) return;
+
+            lock (_lock)
+            {
+                DocumentCapture doc;
+                if (!_docs.TryGetValue(key, out doc))
+                {
+                    if (_docs.Count >= MaxDocuments)
+                    {
+                        var oldest = _docs.Values.OrderBy(d => d.LastSeenUtc).First();
+                        _docs.Remove(oldest.Key);
+                    }
+
+                    doc = new DocumentCapture { Key = key, SourceLangCode = sourceLangCode, TargetLangCode = targetLangCode };
+                    _docs[key] = doc;
+                }
+
+                doc.LastSeenUtc = DateTime.UtcNow;
+                var batch = ++_batch;
+
+                foreach (var seen in rows)
+                {
+                    if (seen.Id == Guid.Empty || string.IsNullOrWhiteSpace(seen.Source)) continue;
+
+                    Row row;
+                    if (!doc.Rows.TryGetValue(seen.Id, out row))
+                    {
+                        if (doc.Rows.Count >= MaxRowsPerDocument) continue;
+                        row = new Row { Id = seen.Id, Seq = ++_seq };
+                        doc.Rows[seen.Id] = row;
+                        doc.RowCount = doc.Rows.Count;
+                    }
+
+                    // The source changed (the row was edited, split or joined):
+                    // what was delivered for the old one says nothing about it.
+                    if (row.Source != null && !string.Equals(row.Source, seen.Source, StringComparison.Ordinal))
+                    {
+                        row.Delivered = row.DeliveredFrom = row.TagNote = row.StagedTarget = null;
+                        row.BatchSize = 0;
+                    }
+
+                    row.Source = seen.Source;
+                    if (seen.Status.HasValue) row.Status = seen.Status;
+
+                    // The largest request wins: a click on a row is a request
+                    // of one, and must not take away the neighbours a
+                    // Pre-translate gave it.
+                    if (rows.Count >= row.BatchSize)
+                    {
+                        row.Batch = batch;
+                        row.IndexInBatch = seen.Index;
+                        row.BatchSize = rows.Count;
+                    }
+                }
+            }
+        }
+
+        /// <summary>Records what the plugin handed memoQ for a row. Nothing happens for a row not held.</summary>
+        public static void NoteDelivery(string key, Guid rowId, string delivered, string from)
+        {
+            if (string.IsNullOrEmpty(key) || rowId == Guid.Empty) return;
+            lock (_lock)
+            {
+                if (!_docs.TryGetValue(key, out var doc) || !doc.Rows.TryGetValue(rowId, out var row)) return;
+                row.Delivered = delivered;
+                row.DeliveredFrom = from;
+            }
+        }
+
+        /// <summary>
+        /// Records what was done about a staged translation's tags for a row -
+        /// rebuilt, left out, or not delivered - with the translation as it was
+        /// staged, so the rows to fix by hand can be listed. A null note clears it.
+        /// </summary>
+        public static void NoteTagOutcome(string key, Guid rowId, string note, string stagedTarget, bool withheld)
+        {
+            if (string.IsNullOrEmpty(key) || rowId == Guid.Empty) return;
+            lock (_lock)
+            {
+                if (!_docs.TryGetValue(key, out var doc) || !doc.Rows.TryGetValue(rowId, out var row)) return;
+                row.TagNote = note;
+                row.StagedTarget = note == null ? null : stagedTarget;
+                if (withheld) row.Delivered = row.DeliveredFrom = null;
+            }
+        }
+
+        /// <summary>A document's rows by id, in order of first appearance. Copies - safe to hand across threads.</summary>
+        public static List<Row> RowsOf(string key)
+        {
+            lock (_lock)
+            {
+                return !string.IsNullOrEmpty(key) && _docs.TryGetValue(key, out var doc)
+                    ? doc.Rows.Values.OrderBy(r => r.Seq).Select(r => r.Copy()).ToList()
+                    : new List<Row>();
+            }
+        }
+
+        /// <summary>Forgets every captured document. For tests.</summary>
+        internal static void Clear()
+        {
+            lock (_lock) _docs.Clear();
+        }
 
         public static void Record(EngineContext context, string taggedSource)
         {
@@ -242,6 +424,7 @@ namespace Supervertaler.MemoQ.Core
                 ProjectGuid = d.ProjectGuid,
                 LastSeenUtc = d.LastSeenUtc,
                 ViaTerminology = d.ViaTerminology,
+                RowCount = d.Rows.Count,
                 Sources = new List<string>(d.Sources),
                 StatusBySource = new Dictionary<string, int>(d.StatusBySource, StringComparer.Ordinal)
             };
