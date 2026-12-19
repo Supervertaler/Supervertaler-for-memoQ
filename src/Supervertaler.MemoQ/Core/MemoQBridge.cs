@@ -534,10 +534,12 @@ namespace Supervertaler.MemoQ.Core
                             {
                                 Index = offset + i + 1,
                                 PartId = r.PartId,
-                                Source = r.Source,
+                                // Mended: memoQ's preview channel can garble a character
+                                // (LiveRows.Garble); the rows memoQ asked about have it.
+                                Source = p.Source,
                                 TaggedSource = WorthShowing(tagged),
                                 TaggedSourceCandidates = one?.Candidates?.ToArray(),
-                                Target = string.IsNullOrEmpty(r.Target) ? null : r.Target,
+                                Target = string.IsNullOrEmpty(r.Target) ? null : MendedTarget(p, livePair),
                                 // Looked up as memoQ will ask for it. By the live text, a pair
                                 // staged earlier without tags matched exactly and was shown in
                                 // place of the tagged one memoQ actually receives.
@@ -642,6 +644,27 @@ namespace Supervertaler.MemoQ.Core
                 Total = doc.Sources.Count,
                 Segments = slice
             }));
+        }
+
+        /// <summary>
+        /// A paragraph's target with the characters memoQ's preview channel
+        /// garbled put back, from what the plugin delivered for its rows or has
+        /// staged for them. What nothing known accounts for stays as it came.
+        /// </summary>
+        private static string MendedTarget(LiveRows.Paragraph p, string pair)
+        {
+            var target = p.Part.Target;
+            if (!LiveRows.Garbled(target)) return target;
+
+            foreach (var s in p.Sentences)
+            {
+                if (s.Row?.Delivered != null) target = LiveRows.MendRaw(target, LiveRows.Words(s.Row.Delivered));
+                if (!LiveRows.Garbled(target)) break;
+                var staged = StagedTranslations.TryGetPeek(s.LookupSource, pair)?.Target;
+                if (staged != null) target = LiveRows.MendRaw(target, LiveRows.Words(staged));
+                if (!LiveRows.Garbled(target)) break;
+            }
+            return target;
         }
 
         /// <summary>A row's source as memoQ sends it, when that says more than its text does: tags or escapes.</summary>
@@ -810,7 +833,10 @@ namespace Supervertaler.MemoQ.Core
             var unknownSentences = new List<string>();
             var taggedFromMemoQ = 0;
             var ambiguous = 0;
+            var byItsTags = 0;
+            var garbled = 0;
             var splitParagraphs = 0;
+            var byWordsForRow = new HashSet<StagePairBody>();
 
             // Each row id's document laid out as the grid rows memoQ has asked
             // about, once per document for the whole call: the row itself says
@@ -868,7 +894,24 @@ namespace Supervertaler.MemoQ.Core
                     p.Source = sentence.Tagged;
                     if (WorthShowing(sentence.Tagged) != null) taggedFromMemoQ++;
                 }
-                else if (sentence?.Candidates != null) ambiguous++;
+                else if (sentence?.Candidates != null)
+                {
+                    // Several rows have these words, with different tags, and
+                    // nothing says yet which row is which. The translation's own
+                    // tags can: it was written for the one form it fits whole.
+                    var fitting = sentence.Candidates.Where(c =>
+                    {
+                        var fit = TagShape.Fit(c, p.Target ?? "");
+                        return fit.Valid && fit.Missing == 0;
+                    }).ToList();
+
+                    if (fitting.Count == 1) { p.Source = fitting[0]; byItsTags++; }
+                    else { ambiguous++; byWordsForRow.Add(p); }
+                }
+
+                // A character memoQ's preview channel garbled, and no row to
+                // put it back from: this source can match nothing memoQ asks.
+                if (LiveRows.Garbled(p.Source)) garbled++;
 
                 stagedFor[p] = p.PartId + (p.Sentence.HasValue ? "#" + p.Sentence.Value : "");
                 resolved++;
@@ -885,7 +928,10 @@ namespace Supervertaler.MemoQ.Core
                 var target = TagShape.NormaliseTrailing(p.Target, p.Source);
                 if (!string.Equals(target, p.Target, StringComparison.Ordinal)) respaced++;
                 stagedFor.TryGetValue(p, out var partId);
-                staging.Add(new StagedTranslations.Pair { Source = p.Source, Target = target, PartId = partId });
+                staging.Add(new StagedTranslations.Pair
+                {
+                    Source = p.Source, Target = target, PartId = partId, ByWordsForRow = byWordsForRow.Contains(p)
+                });
             }
 
             // A source staged without tags that memoQ asks for WITH tags inside
@@ -908,7 +954,16 @@ namespace Supervertaler.MemoQ.Core
                 staging.Select(p => new KeyValuePair<string, string>(p.Source, p.Target))));
 
             var sameWords = new List<string>();
-            var accepted = StagedTranslations.Stage(staging, pair, req.Label ?? "Claude", sameWords);
+            var replaced = new List<string>();
+            var accepted = StagedTranslations.Stage(staging, pair, req.Label ?? "Claude", sameWords, replaced);
+
+            // Pairs staged by their words for look-alike rows, whose
+            // translations differ: every one is kept, but which row gets which
+            // cannot be decided until the rows can be told apart.
+            var undecided = staging.Where(s => s.ByWordsForRow)
+                .GroupBy(s => StagedTranslations.Loose(s.Source).Trim(), StringComparer.Ordinal)
+                .Where(g => g.Select(s => s.Target).Distinct(StringComparer.Ordinal).Count() > 1)
+                .Select(g => g.Key).ToList();
 
             // Which of these can never match anything. Cheap, and it turns the
             // one failure staging cannot otherwise report into a sentence: a
@@ -937,9 +992,24 @@ namespace Supervertaler.MemoQ.Core
                         + (splitParagraphs == 0 ? "" : " WARNING: " + splitParagraphs + " pair(s) named a paragraph memoQ splits "
                             + "into several grid rows, without saying which sentence. A whole paragraph matches none of its rows: "
                             + "stage each sentence with partId and sentence (get_segments lists them).")
+                        + (byItsTags == 0 ? "" : " " + byItsTags + " pair(s) are for rows that share their words with rows that have "
+                            + "other tags; each was stored under the tagged source its own target's tags fit.")
                         + (ambiguous == 0 ? "" : " NOTE: for " + ambiguous + " pair(s) the same words occur in several rows with "
-                            + "different tags and nothing yet tells which row is which (taggedSourceCandidates in get_segments), so "
-                            + "they were staged by their words. On delivery each row gets a translation only in its own tags.")
+                            + "different tags, nothing yet tells which row is which (taggedSourceCandidates in get_segments) and "
+                            + "the target's tags do not settle it, so they were staged by their words, each kept under its row "
+                            + "id. On delivery a row gets the one whose tags are its own, and a translation only ever in its own tags.")
+                        + (undecided.Count == 0 ? "" : " WARNING: " + undecided.Count + " set(s) of such rows have DIFFERENT "
+                            + "translations whose tags do not tell them apart (" + string.Join(", ", undecided.Take(3).Select(w => "\u201c" + Truncate(w, 40) + "\u201d"))
+                            + "). All are kept, but each of those rows will get the one staged LAST. Put each row's own tags in "
+                            + "its target (from taggedSourceCandidates), or have the user run Pre-translate once so the rows can "
+                            + "be told apart, then stage them again.")
+                        + (replaced.Count == 0 ? "" : " WARNING: " + replaced.Count + " pair(s) REPLACED a different translation "
+                            + "staged for the same source under another row id (" + string.Join(", ", replaced.Distinct().Take(3).Select(w => "\u201c" + Truncate(w, 40) + "\u201d"))
+                            + "). Rows with the same source and the same tags share one staged translation, and only the last is kept.")
+                        + (garbled == 0 ? "" : " WARNING: " + garbled + " pair(s) have a source in which memoQ's live view garbled a "
+                            + "character (shown as \uFFFD) and memoQ has not asked about the row yet, so the real character is not "
+                            + "known and the pair cannot match. Have the user run Pre-translate once, read get_segments again and "
+                            + "stage these again.")
                         + (respaced == 0 ? "" : " " + respaced + " target(s) had trailing whitespace removed, at the end or just "
                             + "before the tags they end with: memoQ adds the source's own when it writes the row, so it is never "
                             + "needed in a staged target.")

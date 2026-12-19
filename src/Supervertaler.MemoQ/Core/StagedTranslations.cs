@@ -74,6 +74,13 @@ namespace Supervertaler.MemoQ.Core
         internal sealed class Pair
         {
             public string Source, Target, PartId;
+
+            /// <summary>
+            /// Staged for a row whose tags are not known yet, by its words: kept
+            /// under its row id as well, so a pair for another row with the same
+            /// words does not replace it.
+            /// </summary>
+            public bool ByWordsForRow;
         }
 
         /// <summary>How a request found its entry.</summary>
@@ -151,6 +158,19 @@ namespace Supervertaler.MemoQ.Core
         /// </summary>
         public static int Stage(IEnumerable<Pair> pairs, string langPair, string label, List<string> sameWordsOtherTags)
         {
+            return Stage(pairs, langPair, label, sameWordsOtherTags, null);
+        }
+
+        /// <summary>
+        /// As above. <paramref name="replaced"/>, when given, receives the words
+        /// of each pair that took the place of a DIFFERENT translation staged
+        /// for the same source under another row id: rows with the same source,
+        /// tags included, share one staged translation, and nothing may be
+        /// dropped without saying so.
+        /// </summary>
+        public static int Stage(IEnumerable<Pair> pairs, string langPair, string label,
+            List<string> sameWordsOtherTags, List<string> replaced)
+        {
             if (pairs == null) return 0;
 
             var accepted = 0;
@@ -160,9 +180,16 @@ namespace Supervertaler.MemoQ.Core
                 {
                     if (pair == null || string.IsNullOrWhiteSpace(pair.Source) || pair.Target == null) continue;
 
-                    var exactKey = KeyOf(pair.Source, langPair);
+                    var exactKey = KeyOf(pair.Source, langPair)
+                        + (pair.ByWordsForRow && !string.IsNullOrEmpty(pair.PartId) ? "\u0002" + pair.PartId : "");
                     _entries.TryGetValue(exactKey, out var old);
                     if (old == null && _entries.Count >= MaxEntries) continue;
+
+                    if (old != null && replaced != null
+                        && !string.IsNullOrEmpty(old.PartId) && !string.IsNullOrEmpty(pair.PartId)
+                        && !string.Equals(old.PartId, pair.PartId, StringComparison.Ordinal)
+                        && !string.Equals(old.Target, pair.Target, StringComparison.Ordinal))
+                        replaced.Add(Loose(pair.Source).Trim());
 
                     var entry = new Entry
                     {
@@ -257,10 +284,30 @@ namespace Supervertaler.MemoQ.Core
                 // under another spelling of its source wins over the old one.
                 var shape = TagShape.Of(source);
                 Entry sameShape = null, untagged = null, other = null;
+
+                // Among several of a kind, one whose translation carries exactly
+                // this request's tags was written for this row: it goes before a
+                // newer one that was not. (Pairs staged by row id before memoQ's
+                // row order said which row has which tags are all "untagged".)
+                var several = variants.Count > 1;
+                bool Whole(Entry v)
+                {
+                    if (!several) return false;
+                    var fit = TagShape.Fit(source, v.Target);
+                    return fit.Valid && fit.Missing == 0;
+                }
+                bool Better(Entry v, Entry best)
+                {
+                    if (best == null) return true;
+                    if (!several) return v.Order > best.Order;
+                    var mine = Whole(v); var theirs = Whole(best);
+                    return mine != theirs ? mine : v.Order > best.Order;
+                }
+
                 foreach (var v in variants)
                 {
-                    if (string.Equals(v.Shape, shape, StringComparison.Ordinal)) { if (sameShape == null || v.Order > sameShape.Order) sameShape = v; }
-                    else if (!HasTags(v.Source)) { if (untagged == null || v.Order > untagged.Order) untagged = v; }
+                    if (string.Equals(v.Shape, shape, StringComparison.Ordinal)) { if (Better(v, sameShape)) sameShape = v; }
+                    else if (!HasTags(v.Source)) { if (Better(v, untagged)) untagged = v; }
                     else if (other == null || v.Order > other.Order) other = v;
                 }
 

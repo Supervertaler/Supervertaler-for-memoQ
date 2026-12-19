@@ -203,7 +203,7 @@ namespace Supervertaler.MemoQ.Core
                     }
 
                     var delivered = LiveRows.Words(row.Delivered);
-                    if (delivered.Length == 0 || target.IndexOf(delivered, StringComparison.Ordinal) < 0)
+                    if (delivered.Length == 0 || LiveRows.Mend(target, delivered).IndexOf(delivered, StringComparison.Ordinal) < 0)
                     {
                         // Edited since: what it has now was never shown to the plugin.
                         notCheckable++;

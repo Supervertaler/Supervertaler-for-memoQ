@@ -71,13 +71,17 @@ function ClearAll {
 }
 function StagedCount { [int]$staged.GetProperty('Count', $Static).GetValue($null) }
 
-# Stage directly: source, target and (optionally) the row it is for.
+# Stage directly: source, target and (optionally) the row id it is kept under.
 function StageDirect($items) {
     $list = [Activator]::CreateInstance([System.Collections.Generic.List`1].MakeGenericType($pairT))
     foreach ($i in $items) {
         $p = [Activator]::CreateInstance($pairT, $true)
         $pairT.GetField('Source').SetValue($p, [string]$i[0])
         $pairT.GetField('Target').SetValue($p, [string]$i[1])
+        if ($i.Count -gt 2) {
+            $pairT.GetField('PartId').SetValue($p, [string]$i[2])
+            $pairT.GetField('ByWordsForRow').SetValue($p, $true)
+        }
         $list.Add($p)
     }
     $m = $staged.GetMethods($Static) | Where-Object { $_.Name -eq 'Stage' -and $_.GetParameters().Count -eq 4 }
@@ -475,6 +479,147 @@ Check 'and that a translation whose tags cannot be fitted is not delivered' ($t.
 Check 'get_staged takes tagIssues' ($null -ne (Tool 'get_staged').inputSchema.properties.tagIssues -and (Tool 'get_staged').paramMap.tagIssues -eq 'tagIssues')
 Check 'compare_staged_to_grid describes tagProblems' ((Tool 'compare_staged_to_grid').description -match 'tagProblems')
 Check 'check_tags no longer claims to compare markers by name only' ((Tool 'check_tags').description -match 'not checkable|NOT checkable')
+
+# ==============================================================================
+Write-Host '--- 12. look-alike rows staged before anything tells them apart: nothing is dropped'
+function LookAlikes {
+    ClearAll
+    Upsert @(
+        (Part 'mQ-default-gggg-1' $docD 'Acme PROJ-003 list.docx' 'Books & Records' ''),
+        (Part 'mQ-default-gggg-2' $docD 'Acme PROJ-003 list.docx' 'Books & Records' '')
+    )
+    ToolConnected $true
+    Request 'acme-proj-009' @(, @($idToc, $tocXml))
+    Request 'acme-proj-009' @(, @($idHead, $headXml))
+}
+LookAlikes
+$tocOther  = '</inline_tag><inline_tag id="1"><inline_tag id="2">Regel in de inhoudsopgave</inline_tag><inline_tag id="4">'
+$headOther = '<inline_tag id="0"/>Kop van het hoofdstuk'
+$r = StageHttp @(@{ partId = 'mQ-default-gggg-1'; target = $tocOther }, @{ partId = 'mQ-default-gggg-2'; target = $headOther })
+Check 'two rows, same words, different translations AND tags: both are kept' ((StagedCount) -eq 2) $r.Body
+Check 'each under the tagged source its own tags fit, and the reply says so' ($r.Body -match 'own target.s tags fit' -and $r.Body -notmatch 'REPLACED' -and $null -ne $staged.GetMethod('TryGetPeek', $Static).Invoke($null, [object[]]@($tocXml, $LP))) $r.Body
+$a1 = Serve $toc 'acme-proj-009' $idToc
+$a2 = Serve $heading 'acme-proj-009' $idHead
+Check 'the contents entry gets ITS translation' ((XmlIn $a1.Translation $toc) -eq $tocOther) (XmlIn $a1.Translation $toc)
+Check 'and the heading gets its own, with other words' ((XmlIn $a2.Translation $heading) -eq $headOther) (XmlIn $a2.Translation $heading)
+
+# The targets carry no tags at all: nothing can say which row each is for.
+LookAlikes
+$r = StageHttp @(@{ partId = 'mQ-default-gggg-1'; target = 'Regel een' }, @{ partId = 'mQ-default-gggg-2'; target = 'Regel twee' })
+Check 'different translations, no tags to tell them apart: still both kept' ((StagedCount) -eq 2) $r.Body
+Check 'and the reply warns that every such row gets the last one' ($r.Body -match 'DIFFERENT translations' -and $r.Body -match 'staged LAST') $r.Body
+$list = (Json (Call 'HandleStagedList' 'GET' '/v1/staged')).staged
+if ($null -eq $list) { $list = (Json (Call 'HandleStagedList' 'GET' '/v1/staged')).entries }
+Check 'get_staged shows both, each with its row id' (@($list | Where-Object { $_.partId -eq 'mQ-default-gggg-1' }).Count -eq 1 -and @($list | Where-Object { $_.partId -eq 'mQ-default-gggg-2' }).Count -eq 1) ''
+$r = StageHttp @(@{ partId = 'mQ-default-gggg-1'; target = 'Regel een, verbeterd' })
+Check 'staging one of them again replaces that one only' ((StagedCount) -eq 2 -and $r.Body -notmatch 'REPLACED') $r.Body
+
+# Kept by their words, each under its row id: the request's own tags choose.
+ClearAll
+[void](StageDirect @(@('Books & Records', $tocOther, 'row-a'), @('Books & Records', $headOther, 'row-b')))
+Check 'two pairs by the same words, kept under their row ids' ((StagedCount) -eq 2)
+Check 'a request with the entry''s tags gets the older pair, whose tags are its own' ((XmlIn (Serve $toc '' $none).Translation $toc) -eq $tocOther)
+Check 'a request with the heading''s tags gets the newer' ((XmlIn (Serve $heading '' $none).Translation $heading) -eq $headOther)
+
+# Rows with the same source AND the same tags share one staged translation: said, not silent.
+ClearAll
+Upsert @(
+    (Part 'mQ-default-hhhh-1' $docD 'Acme PROJ-003 list.docx' 'Approved.' ''),
+    (Part 'mQ-default-hhhh-2' $docD 'Acme PROJ-003 list.docx' 'Approved.' '')
+)
+ToolConnected $true
+Request 'acme-proj-010' @(, @([Guid]::NewGuid(), 'Approved.'))
+Request 'acme-proj-010' @(, @([Guid]::NewGuid(), 'Approved.'))
+$r = StageHttp @(@{ partId = 'mQ-default-hhhh-1'; target = 'Goedgekeurd.' }, @{ partId = 'mQ-default-hhhh-2'; target = 'Akkoord.' })
+Check 'two identical rows given different translations: one entry, and the reply says one was replaced' ((StagedCount) -eq 1 -and $r.Body -match 'REPLACED') $r.Body
+$r = StageHttp @(@{ partId = 'mQ-default-hhhh-1'; target = 'Akkoord.' })
+Check 'the same translation again is no replacement' ($r.Body -notmatch 'REPLACED') $r.Body
+
+# ==============================================================================
+Write-Host '--- 13. text beyond ASCII, and a character memoQ''s live view garbles'
+function C([int[]]$codes) { -join ($codes | ForEach-Object { [char]::ConvertFromUtf32($_) }) }
+$em = C 0x2014; $bad = C 0xFFFD; $emoji = C 0x1F600
+$special = (C 0x2014,0x20,0x2013,0x20,0xE9,0xDF,0x20,0x201C) + 'quoted' + (C 0x201D,0x20,0x1F600)
+function Esc2([string]$s) { $s.Replace('\', '\\').Replace('"', '\"') }
+function LiveJson($parts) {
+    # As the preview tool sends it: raw UTF-8, nothing escaped.
+    $items = foreach ($p in $parts) { '{"partId":"' + $p[0] + '","documentGuid":"' + $p[1] + '","documentName":"Acme PROJ-006 report.docx","sourceLangCode":"eng-GB","targetLangCode":"dut-NL","source":"' + (Esc2 $p[2]) + '","target":"' + (Esc2 $p[3]) + '","wordCount":0,"charCount":0}' }
+    return '{"parts":[' + ($items -join ',') + ']}'
+}
+ClearAll
+$docU = 'ffffffff-1111-4bbb-8ccc-0123456789ab'
+# 300 paragraphs, so the characters fall on every kind of buffer boundary.
+$many = @(1..300 | ForEach-Object { , @("mQ-default-iiii-$_", $docU, (('x' * ($_ % 17)) + " Assets $special our buildings $_"), "Activa $special onze gebouwen $_") })
+$r = Call 'HandlePreviewContent' 'POST' '/v1/preview/content' (LiveJson $many)
+ToolConnected $true
+$j = Json (Call 'HandleSegments' 'GET' '/v1/segments?limit=500')
+$wrong = @($j.segments | Where-Object { -not $_.source.Contains($special) -or -not $_.target.Contains($special) -or $_.source.Contains($bad) })
+Check 'em dash, en dash, accents, sharp s, curly quotes and an emoji cross the preview route and come back intact (300 paragraphs)' ($r.Status -eq 200 -and @($j.segments).Count -eq 300 -and $wrong.Count -eq 0) ("" + $wrong.Count + ' damaged')
+
+# memoQ's own preview channel was seen to hand over U+FFFD for an em dash. The row's request has the dash.
+ClearAll
+$g1 = Seg ('We care for our assets ' + $em + ' our ') (Tag 'Open' 'b') 'buildings' (Tag 'Close' 'b') (' ' + $em + ' every day.')
+$g2 = Seg ('Smile ' + $emoji + ' and wave.')
+$g3 = Seg 'Nothing odd here.'
+$idG1 = [Guid]::NewGuid(); $idG2 = [Guid]::NewGuid()
+$liveG1 = "We care for our assets $bad our <b>buildings</b> $bad every day."
+$r = Call 'HandlePreviewContent' 'POST' '/v1/preview/content' (LiveJson @(
+    @('mQ-default-jjjj-1', $docU, $liveG1, ''),
+    @('mQ-default-jjjj-2', $docU, "Nothing odd here. Smile $bad and wave.", ''),
+    @('mQ-default-jjjj-3', $docU, "Never asked about $bad at all.", '')
+))
+ToolConnected $true
+$kG = 'acme-proj-011'
+Request $kG @(@($idG1, (Xml $g1)), @([Guid]::NewGuid(), (Xml $g3)), @($idG2, (Xml $g2)))
+$segs = (Json (Call 'HandleSegments' 'GET' '/v1/segments')).segments
+Check 'the garbled paragraph still finds its row and shows its tags' ($segs[0].taggedSource -eq (Xml $g1)) ($segs[0] | ConvertTo-Json -Compress -Depth 4)
+Check 'and its source is shown with the dashes put back' ($segs[0].source -eq "We care for our assets $em our <b>buildings</b> $em every day." ) $segs[0].source
+Check 'a garbled sentence inside a paragraph is found too, an emoji put back as one character' (@($segs[1].sentences).Count -eq 2 -and $segs[1].sentences[1].source -eq "Smile $emoji and wave." -and $segs[1].sentences[1].taggedSource -eq $null -and $segs[1].source -eq "Nothing odd here. Smile $emoji and wave.") ($segs[1] | ConvertTo-Json -Compress -Depth 4)
+Check 'its range still points into the text as memoQ''s live view has it' ("Nothing odd here. Smile $bad and wave.".Substring($segs[1].sentences[1].sourceStart, $segs[1].sentences[1].sourceLength) -eq "Smile $bad and wave.")
+Check 'what no row accounts for is left as it came' ($segs[2].source.Contains($bad))
+
+$tG1 = "Wij zorgen voor onze activa $em onze <inline_tag id=""0"">gebouwen</inline_tag> $em elke dag."
+$r = StageHttp @(@{ partId = 'mQ-default-jjjj-1'; target = $tG1 }, @{ partId = 'mQ-default-jjjj-2'; sentence = 2; target = "Lach $emoji en zwaai." })
+Check 'staged by row id under the real source, with no warning' ($r.Status -eq 200 -and $r.Body -notmatch 'WARNING' -and $null -ne $staged.GetMethod('TryGetPeek', $Static).Invoke($null, [object[]]@((Xml $g1), $LP))) $r.Body
+$dG = Serve $g1 $kG $idG1
+Check 'and delivered' ($null -ne $dG.Translation -and (XmlIn $dG.Translation $g1) -eq $tG1) $(if ($dG.Translation) { XmlIn $dG.Translation $g1 })
+[void](Serve $g2 $kG $idG2)
+# The grid afterwards, as the live view shows it: garbled again, on the target side too.
+$r = Call 'HandlePreviewContent' 'POST' '/v1/preview/content' (LiveJson @(
+    @('mQ-default-jjjj-1', $docU, $liveG1, "Wij zorgen voor onze activa $bad onze <b>gebouwen</b> $bad elke dag."),
+    @('mQ-default-jjjj-2', $docU, "Nothing odd here. Smile $bad and wave.", "Niets vreemds hier. Lach $bad en zwaai.")
+))
+$segs = (Json (Call 'HandleSegments' 'GET' '/v1/segments')).segments
+Check 'the target is shown with its dashes put back from what was delivered' ($segs[0].target -eq "Wij zorgen voor onze activa $em onze <b>gebouwen</b> $em elke dag.") $segs[0].target
+Check 'in a paragraph of several rows too' ($segs[1].target -eq "Niets vreemds hier. Lach $emoji en zwaai.") $segs[1].target
+$v = Json (Call 'HandleStagedVerify' 'GET' '/v1/staged/verify')
+Check 'compare_staged_to_grid: a garbled character is no difference' ($v.differs -eq 0 -and $v.matches -ge 1) (Call 'HandleStagedVerify' 'GET' '/v1/staged/verify').Body
+$q = Json (Call 'HandleQaCheck' 'GET' '/v1/qa-check?type=tags')
+Check 'check_tags still compares the row, and finds nothing' ($q.found -eq 0 -and $q.note -match '2 row\(s\) compared') ($q | ConvertTo-Json -Compress -Depth 4)
+$r = StageHttp @(@{ partId = 'mQ-default-jjjj-3'; target = 'Nooit naar gevraagd.' })
+Check 'a garbled row memoQ has not asked about: staging it warns that it cannot match yet' ($r.Body -match 'garbled a\s+character') $r.Body
+
+$mend = $liveRows.GetMethod('Mend', $Static)
+Check 'text without a garbled character is never touched' ($mend.Invoke($null, [object[]]@('a b c', 'a x c')) -eq 'a b c')
+Check 'nor is garbled text the known words do not match' ($mend.Invoke($null, [object[]]@("a $bad c", 'a b d')) -eq "a $bad c")
+Check 'a garbled character stands for exactly one character' ($mend.Invoke($null, [object[]]@("a $bad c", 'a bb c')) -eq "a $bad c" -and $mend.Invoke($null, [object[]]@("a $bad c $bad", 'a b c')) -eq "a b c $bad")
+
+# At the size of a real job: 2,000 paragraphs, every tenth garbled.
+ClearAll
+$big = New-Object System.Collections.ArrayList; $bigRows = New-Object System.Collections.ArrayList
+for ($i = 1; $i -le 2000; $i++) {
+    $real = "Clause $i $em the supplier delivers item $i on time."
+    $live = $(if ($i % 10 -eq 0) { $real.Replace($em, $bad) } else { $real })
+    [void]$big.Add(@("mQ-default-kkkk-$i", $docU, $live, ''))
+    [void]$bigRows.Add(@([Guid]::NewGuid(), $real))
+}
+[void](Call 'HandlePreviewContent' 'POST' '/v1/preview/content' (LiveJson $big.ToArray()))
+for ($i = 0; $i -lt 2000; $i += 10) { Request 'acme-proj-012' $bigRows.GetRange($i, 10).ToArray() }
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$j = Json (Call 'HandleSegments' 'GET' '/v1/segments?limit=500&offset=1500')
+$tGarbled = $sw.ElapsedMilliseconds
+Write-Host "    2000 paragraphs, 200 of them garbled: get_segments $tGarbled ms"
+Check 'every garbled paragraph of the page is mended, in good time' (@($j.segments | Where-Object { $_.source.Contains($bad) }).Count -eq 0 -and @($j.segments).Count -eq 500 -and $tGarbled -lt 5000) ''
 
 ClearAll
 Finish

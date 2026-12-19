@@ -194,6 +194,9 @@ namespace Supervertaler.MemoQ.Core
         private static bool Lands(string staged, string target, bool whole)
         {
             if (staged.Length == 0) return false;
+
+            // A character memoQ's preview channel garbled is no difference.
+            target = LiveRows.Mend(target, staged);
             return whole
                 ? string.Equals(staged, target, StringComparison.Ordinal)
                 : target.IndexOf(staged, StringComparison.Ordinal) >= 0;

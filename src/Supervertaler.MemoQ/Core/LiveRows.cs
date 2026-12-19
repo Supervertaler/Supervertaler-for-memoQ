@@ -64,6 +64,108 @@ namespace Supervertaler.MemoQ.Core
         {
             public PreviewStore.Part Part;
             public List<Sentence> Sentences = new List<Sentence>();
+
+            /// <summary>
+            /// The paragraph's source: the live view's, with any character
+            /// memoQ's preview channel garbled put back from the rows memoQ
+            /// asked about (see <see cref="Garble"/>).
+            /// </summary>
+            public string Source;
+        }
+
+        // ── characters the preview channel garbles ────────────────────────
+
+        /// <summary>
+        /// U+FFFD, which memoQ's preview channel was seen to hand over in place
+        /// of an em dash (2026-12-19, memoQ 12, source and target alike), while
+        /// the same row's translation request had the dash. It is already in
+        /// what the preview tool receives: the tool, the bridge's reader and
+        /// the SDK's pipe client were each checked and pass such text intact.
+        ///
+        /// <para>It can never be text, so wherever the live view is compared
+        /// with what memoQ sent or the plugin delivered, it stands for any one
+        /// character - otherwise such a paragraph matches no row, shows no
+        /// tags, and a pair staged by its row id never reaches the grid - and
+        /// where the real character is known, it is put back.</para>
+        /// </summary>
+        internal const char Garble = '\uFFFD';
+
+        internal static bool Garbled(string text)
+        {
+            return text != null && text.IndexOf(Garble) >= 0;
+        }
+
+        /// <summary>
+        /// How many characters of <paramref name="text"/>, from
+        /// <paramref name="at"/>, are <paramref name="words"/> when a garbled
+        /// character stands for any one character (one for a surrogate pair);
+        /// -1 when they are not.
+        /// </summary>
+        internal static int MatchLength(string text, int at, string words)
+        {
+            var j = at;
+            for (var i = 0; i < words.Length; i++, j++)
+            {
+                if (j >= text.Length) return -1;
+                if (text[j] == words[i]) continue;
+                if (text[j] != Garble) return -1;
+                if (char.IsHighSurrogate(words[i]) && i + 1 < words.Length) i++;
+            }
+            return j - at;
+        }
+
+        /// <summary>
+        /// <paramref name="text"/> with its garbled characters put back from
+        /// <paramref name="words"/>, where those words stand in it. Both as
+        /// <see cref="Words"/> gives them. Unchanged when nothing is garbled or
+        /// the words are not there.
+        /// </summary>
+        internal static string Mend(string text, string words)
+        {
+            if (!Garbled(text) || string.IsNullOrEmpty(words)) return text;
+            for (var at = 0; at + 1 <= text.Length; at++)
+            {
+                if (text[at] != words[0] && text[at] != Garble) continue;
+                var n = MatchLength(text, at, words);
+                if (n < 0) continue;
+                // Only a span that HAS a garbled character needs mending.
+                if (text.IndexOf(Garble, at, n) < 0) continue;
+                return Mend(text.Substring(0, at) + words + text.Substring(at + n), words);
+            }
+            return text;
+        }
+
+        /// <summary>
+        /// As <see cref="Mend"/>, for text as the live view sends it - markup
+        /// and whitespace runs left exactly as they are.
+        /// </summary>
+        internal static string MendRaw(string raw, string words)
+        {
+            if (!Garbled(raw) || string.IsNullOrEmpty(words)) return raw;
+
+            var text = WordsWithMap(raw, out var map);
+            for (var at = 0; at < text.Length; at++)
+            {
+                if (text[at] != words[0] && text[at] != Garble) continue;
+                if (MatchLength(text, at, words) < 0) continue;
+
+                // Walk the two together; note what each garbled place really is.
+                var fixes = new List<KeyValuePair<int, string>>();
+                var j = at;
+                for (var i = 0; i < words.Length; i++, j++)
+                {
+                    if (text[j] == words[i]) continue;
+                    var pair = char.IsHighSurrogate(words[i]) && i + 1 < words.Length;
+                    fixes.Add(new KeyValuePair<int, string>(map[j], pair ? words.Substring(i, 2) : words.Substring(i, 1)));
+                    if (pair) i++;
+                }
+                if (fixes.Count == 0) continue;
+
+                var sb = new StringBuilder(raw);
+                for (var k = fixes.Count - 1; k >= 0; k--) sb.Remove(fixes[k].Key, 1).Insert(fixes[k].Key, fixes[k].Value);
+                return MendRaw(sb.ToString(), words);
+            }
+            return raw;
         }
 
         /// <summary>
@@ -184,26 +286,35 @@ namespace Supervertaler.MemoQ.Core
             var paragraphs = new List<Paragraph>(parts.Count);
             var all = new List<Sentence>();
 
+            // For a paragraph with a garbled character only: the rows by their
+            // first character, longest first, and all of them for a paragraph
+            // position that is itself garbled. Built when first needed.
+            Dictionary<char, List<string>> byFirst = null;
+            List<string> everyRow = null;
+
             foreach (var part in parts)
             {
-                var paragraph = new Paragraph { Part = part };
+                var paragraph = new Paragraph { Part = part, Source = part.Source };
                 paragraphs.Add(paragraph);
 
                 var raw = part.Source ?? "";
                 var text = WordsWithMap(raw, out var map);
                 if (text.Length == 0) continue;
 
+                var garbled = Garbled(text);
                 var at = 0;
                 var unknownFrom = -1;
 
-                void Add(int from, int to, bool known)
+                void Add(int from, int to, bool known, string words)
                 {
                     var start = map[from];
                     var end = map[to - 1] + 1;
+                    var source = raw.Substring(start, end - start);
                     var s = new Sentence
                     {
-                        Start = start, Length = end - start, Source = raw.Substring(start, end - start),
-                        Known = known, Words = text.Substring(from, to - from), Ordinal = all.Count
+                        Start = start, Length = end - start,
+                        Source = words != null && garbled ? MendRaw(source, words) : source,
+                        Known = known, Words = words ?? text.Substring(from, to - from), Ordinal = all.Count
                     };
                     paragraph.Sentences.Add(s);
                     all.Add(s);
@@ -214,15 +325,42 @@ namespace Supervertaler.MemoQ.Core
                     if (text[at] == ' ') { at++; continue; }
 
                     string found = null;
+                    var length = 0;
                     if (text.Length - at >= Prefix && byPrefix.TryGetValue(text.Substring(at, Prefix), out var candidates))
                         found = candidates.FirstOrDefault(w => EndsCleanly(text, at, w));
                     if (found == null) found = shortOnes.FirstOrDefault(w => EndsCleanly(text, at, w));
+                    if (found != null) length = found.Length;
+
+                    if (found == null && garbled)
+                    {
+                        if (byFirst == null)
+                        {
+                            everyRow = byWords.Keys.OrderByDescending(w => w.Length).ToList();
+                            byFirst = new Dictionary<char, List<string>>();
+                            foreach (var w in everyRow)
+                            {
+                                if (!byFirst.TryGetValue(w[0], out var list)) byFirst[w[0]] = list = new List<string>();
+                                list.Add(w);
+                            }
+                        }
+
+                        List<string> among = null;
+                        if (text[at] == Garble) among = everyRow; else byFirst.TryGetValue(text[at], out among);
+                        if (among != null)
+                            foreach (var w in among)
+                            {
+                                var n = EndsCleanlyGarbled(text, at, w);
+                                if (n < 0) continue;
+                                found = w; length = n;
+                                break;
+                            }
+                    }
 
                     if (found != null)
                     {
-                        if (unknownFrom >= 0) { Add(unknownFrom, TrimEnd(text, at), false); unknownFrom = -1; }
-                        Add(at, at + found.Length, true);
-                        at += found.Length;
+                        if (unknownFrom >= 0) { Add(unknownFrom, TrimEnd(text, at), false, null); unknownFrom = -1; }
+                        Add(at, at + length, true, found);
+                        at += length;
                         continue;
                     }
 
@@ -233,7 +371,20 @@ namespace Supervertaler.MemoQ.Core
                     at = space < 0 ? text.Length : space + 1;
                 }
 
-                if (unknownFrom >= 0) Add(unknownFrom, TrimEnd(text, text.Length), false);
+                if (unknownFrom >= 0) Add(unknownFrom, TrimEnd(text, text.Length), false, null);
+
+                // The paragraph with what could be mended, mended.
+                if (garbled)
+                {
+                    var whole = new StringBuilder(raw);
+                    for (var k = paragraph.Sentences.Count - 1; k >= 0; k--)
+                    {
+                        var s = paragraph.Sentences[k];
+                        if (!s.Known || s.Source.Length == 0) continue;
+                        whole.Remove(s.Start, s.Length).Insert(s.Start, s.Source);
+                    }
+                    paragraph.Source = whole.ToString();
+                }
             }
 
             Place(all, byWords);
@@ -254,6 +405,17 @@ namespace Supervertaler.MemoQ.Core
             if (end == text.Length || text[end] == ' ') return true;
             var last = words[words.Length - 1];
             return char.IsPunctuation(last) || last >= 0x2E80 || text[end] >= 0x2E80;
+        }
+
+        /// <summary>As <see cref="EndsCleanly"/> for a paragraph with a garbled character: the length matched, or -1.</summary>
+        private static int EndsCleanlyGarbled(string text, int at, string words)
+        {
+            var n = MatchLength(text, at, words);
+            if (n < 0) return -1;
+            var end = at + n;
+            if (end == text.Length || text[end] == ' ') return n;
+            var last = words[words.Length - 1];
+            return char.IsPunctuation(last) || last >= 0x2E80 || text[end] >= 0x2E80 ? n : -1;
         }
 
         private static int TrimEnd(string text, int end)
