@@ -114,7 +114,7 @@ $capturedRe = $form.GetField('Captured', $NonPublic).GetValue($null)
 $oneRow     = 'rows: 1 - 0 staged, 1 by the model (Anthropic / claude-opus-5-5), 0 left for the translator'
 $tenRows    = 'rows: 10 - 2 staged, 7 by the model (Anthropic / claude-opus-5-5), 1 left for the translator'
 $captured   = 'rows: 1 - 0 staged, 0 by the model (Anthropic / claude-opus-5-5), 1 captured for Claude Desktop, 0 left for the translator'
-$bridgeOne  = 'batch: bridge mode - captured 1 segment(s), none staged, reported as no-result so memoQ leaves those targets untouched'
+$bridgeOne  = 'batch: bridge mode - captured 1 segment(s), none staged, each reported to memoQ as an error ("No staged translation"), so memoQ leaves those targets untouched and its Pre-translate dialogue says machine translation failed on some segments (Pre-translate)'
 
 Check ($isDiag.Invoke($null, [object[]]@($oneRow))) 'a one-row Rows line is hidden by default'
 Check ($isDiag.Invoke($null, [object[]]@($bridgeOne))) 'so is a one-row capture line'

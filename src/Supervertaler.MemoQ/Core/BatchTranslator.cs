@@ -208,7 +208,8 @@ namespace Supervertaler.MemoQ.Core
                 // Which caller, on every capture: if memoQ renames its methods,
                 // this is where "caller not recognised" starts appearing.
                 PluginLog.Write($"batch: bridge mode - captured {pending.Count} segment(s), none staged, "
-                    + "reported as no-result so memoQ leaves those targets untouched ("
+                    + "each reported to memoQ as an error (\"No staged translation\"), so memoQ leaves those targets untouched "
+                    + "and its Pre-translate dialogue says machine translation failed on some segments ("
                     + (origin == LookupOrigin.PreTranslate ? "Pre-translate" : "caller not recognised, treated as Pre-translate")
                     + ")");
                 LogRows(results, servedFromStaging, copied, context.General, captured: pending.Count);
