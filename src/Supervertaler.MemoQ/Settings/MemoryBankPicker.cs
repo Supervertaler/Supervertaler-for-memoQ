@@ -149,29 +149,5 @@ namespace Supervertaler.MemoQ.Settings
             return "Remembered for " + which + ". Other projects keep their own choice, and a project with none "
                    + "recorded uses no bank rather than inheriting this one.";
         }
-
-        /// <summary>
-        /// A hint label that wraps to the column and then reports how tall it
-        /// became, matching the other hints in both dialogs.
-        ///
-        /// <para>AutoSize with a MaximumSize width rather than a fixed height,
-        /// because a Label with AutoSize off silently crops whatever does not
-        /// fit - which is how the endpoint hint lost "or a gateway." and the
-        /// parallel-requests box ended up half covered. The caller advances its
-        /// own layout by <c>PreferredHeight</c>, so the text has to be its final
-        /// text before this is called.</para>
-        /// </summary>
-        public static Label Hint(string text, int left, int width, int top)
-        {
-            return new Label
-            {
-                Text = text,
-                Left = left,
-                Top = top,
-                AutoSize = true,
-                MaximumSize = new Size(width, 0),
-                ForeColor = SystemColors.GrayText
-            };
-        }
     }
 }

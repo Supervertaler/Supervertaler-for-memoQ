@@ -55,7 +55,8 @@ namespace Supervertaler.MemoQ.Core
         /// </summary>
         public static Button CreateButton(string url)
         {
-            var button = new Button { Text = "Help", Width = 85, Height = 27 };
+            // Sized to its text at the screen's scale (Settings.DialogLayout).
+            var button = Settings.DialogLayout.Button("Help");
             button.Click += (sender, e) => Open(url);
             return button;
         }

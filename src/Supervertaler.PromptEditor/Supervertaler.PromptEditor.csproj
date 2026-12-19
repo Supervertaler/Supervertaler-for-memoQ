@@ -161,6 +161,9 @@
     <Compile Include="..\Supervertaler.MemoQ\Settings\ProviderText.cs">
       <Link>Shared\ProviderText.cs</Link>
     </Compile>
+    <Compile Include="..\Supervertaler.MemoQ\Settings\DialogLayout.cs">
+      <Link>Shared\DialogLayout.cs</Link>
+    </Compile>
     <Compile Include="..\Supervertaler.MemoQ\Core\ApiKeys.cs">
       <Link>Shared\ApiKeys.cs</Link>
     </Compile>

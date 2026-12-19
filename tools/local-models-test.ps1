@@ -1046,21 +1046,31 @@ try {
     foreach ($d in $forms) {
         $form = $d.Form
         try {
-            $captions = @($form.Controls | Where-Object { $_ -is [Windows.Forms.Label] -and -not $_.AutoSize -and -not $_.AutoEllipsis -and $_.Left -lt 40 -and $_.Text })
-            $cut = @($captions | Where-Object { $_.PreferredSize.Width -gt $_.Width } | ForEach-Object { "'$($_.Text)' needs $($_.PreferredSize.Width) of $($_.Width) px" })
+            # Laid out in a table since 2026-12-19 (DialogLayout), sized when the
+            # form loads: run its OnLoad without showing it. The captions are the
+            # labels in the table's first column.
+            [void]$form.Handle
+            $form.GetType().GetMethod('OnLoad', [Reflection.BindingFlags]'Instance,NonPublic').Invoke($form, @([EventArgs]::Empty))
+            function AllOf($p) { foreach ($c in $p.Controls) { $c; AllOf $c } }
+            function AbsTop($c) { $form.PointToClient($c.Parent.PointToScreen($c.Location)).Y }
+            $all = @(AllOf $form)
+            $captions = @($all | Where-Object { $_ -is [Windows.Forms.Label] -and $_.Parent -is [Windows.Forms.TableLayoutPanel] -and $_.Parent.GetColumn($_) -eq 0 -and $_.Parent.ColumnCount -eq 2 -and $_.Text -and $_.Parent.Parent -is [Windows.Forms.Panel] })
+            $cut = @($captions | Where-Object { $_.PreferredSize.Width -gt $_.Width -or $_.Height -ge 2 * $_.Font.Height } | ForEach-Object { "'$($_.Text)' needs $($_.PreferredSize.Width) of $($_.Width) px" })
             Check ($captions.Count -ge 6 -and $cut.Count -eq 0) "$($d.Name), in $($form.Font.Name) $($form.Font.SizeInPoints): all $($captions.Count) captions fit on one line$(if ($cut) { ' - ' + ($cut -join '; ') })"
 
             # The note beside Parallel requests: says what is kept apart and
             # what to choose, wraps, and is not covered by the row below.
-            $note = @($form.Controls | Where-Object { $_ -is [Windows.Forms.Label] -and $_.Text -like 'Saved separately for cloud providers*' })
+            $note = @($all | Where-Object { $_ -is [Windows.Forms.Label] -and $_.Text -like 'Saved separately for cloud providers*' })
             Check ($note.Count -eq 1) "$($d.Name): the Parallel requests note says what is saved separately"
             if ($note.Count -eq 1) {
                 $n = $note[0]
                 $batch = Field $form '_batchSize'
                 $need = $n.GetPreferredSize((New-Object Drawing.Size($n.Width, 0))).Height
                 Check ($n.Text -like '*4 suits a cloud provider*' -and $n.Text -like '*1 suits a model on your own computer*') "$($d.Name): and what to choose"
-                Check ($n.Height -ge $need -and $n.Right -le $form.ClientSize.Width) "$($d.Name): the note is shown whole ($($n.Width)x$($n.Height) px, $need needed)"
-                Check ($n.Bottom -le $batch.Top) "$($d.Name): and the row below starts under it ($($n.Bottom) / $($batch.Top))"
+                $right = $form.PointToClient($n.Parent.PointToScreen($n.Location)).X + $n.Width
+                Check ($n.Height -ge $need -and $right -le $form.ClientSize.Width) "$($d.Name): the note is shown whole ($($n.Width)x$($n.Height) px, $need needed)"
+                $noteBottom = (AbsTop $n) + $n.Height
+                Check ($noteBottom -le (AbsTop $batch)) "$($d.Name): and the row below starts under it ($noteBottom / $(AbsTop $batch))"
             }
         }
         finally { $form.Dispose() }

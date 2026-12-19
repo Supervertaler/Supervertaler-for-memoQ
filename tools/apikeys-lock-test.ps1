@@ -363,8 +363,10 @@ try {
         $form.Opacity = 0; $form.ShowInTaskbar = $false
         $form.Show(); [Windows.Forms.Application]::DoEvents()
     }
+    # The dialogues are laid out in tables now, so the note's neighbours are
+    # the controls in its own table.
     function NothingUnder($form, $label) {
-        foreach ($c in $form.Controls) {
+        foreach ($c in $label.Parent.Controls) {
             if ($c -eq $label -or -not $c.Visible) { continue }
             $r = [Drawing.Rectangle]::Intersect($c.Bounds, $label.Bounds)
             if ($r.Width -gt 0 -and $r.Height -gt 0) { return "$($c.GetType().Name) '$($c.Text)'" }
@@ -408,7 +410,11 @@ try {
     Fresh
     SharedTxt @{ provider = 'Anthropic' }
     $form = [Activator]::CreateInstance($plugin.GetType('Supervertaler.MemoQ.Settings.OptionsForm'), $ctorFlags, $null, @($settings), $null)
-    try { Check ((Field $form '_apiKeyNote').Height -eq 17) "memoQ's dialog: one line under the key box when every key can be read" }
+    try {
+        Realise $form
+        $note = Field $form '_apiKeyNote'
+        Check ($note.Height -lt 2 * $note.Font.Height) "memoQ's dialog: one line under the key box when every key can be read ($($note.Height)px, a line is $($note.Font.Height)px)"
+    }
     finally { $form.Dispose() }
 
     Fresh

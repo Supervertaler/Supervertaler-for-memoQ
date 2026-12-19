@@ -60,6 +60,8 @@ namespace Supervertaler.PromptEditor
             return _syncNotice == null ? note : note + Environment.NewLine + _syncNotice;
         }
 
+        private readonly DialogLayout _layout;
+
         public SettingsForm()
         {
             // Before the layout, which makes room for them: what the start-up sync
@@ -74,11 +76,6 @@ namespace Supervertaler.PromptEditor
             // The shell's own dialog font, before anything else is built: every
             // control created below inherits it. See Ui.Default.
             Font = Ui.Default;
-            // Same reasoning as the main window: the manifest declares the process
-            // DPI-aware, so nothing scales the layout unless the form says what
-            // its baseline was.
-            AutoScaleDimensions = new SizeF(96F, 96F);
-            AutoScaleMode = AutoScaleMode.Dpi;
 
             Text = "Translation settings";
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -86,50 +83,15 @@ namespace Supervertaler.PromptEditor
             MinimizeBox = false;
             MaximizeBox = false;
             AppIcon.Apply(this);
-            ClientSize = new Size(620, 396);
 
-            const int labelX = 16;
-            const int fieldX = 168;
-            const int fieldW = 436;
-            const int rowH = 32;
-            var y = 18;
+            // Laid out by WinForms from the font, never in pixels: see
+            // DialogLayout for why the pixel layout broke at 250%.
+            var layout = _layout = new DialogLayout(this, 440);
 
-            Label Caption(string text, int top)
-            {
-                var label = new Label { Text = text, Left = labelX, Top = top + 3, Width = fieldX - labelX - 8, AutoSize = false };
-                Controls.Add(label);
-                return label;
-            }
-
-            // Hints wrap and then report how tall they became. Fixing their
-            // height instead is what clipped "or a gateway." off the end of the
-            // endpoint hint and left the parallel-requests box half covered by
-            // the label above it: a Label with AutoSize off silently crops what
-            // does not fit, and the row below had already been positioned.
-            Label Hint(string text, int left, int width)
-            {
-                var hint = new Label
-                {
-                    Text = text,
-                    Left = left,
-                    Top = y,
-                    AutoSize = true,
-                    MaximumSize = new Size(width, 0),
-                    ForeColor = SystemColors.GrayText
-                };
-                Controls.Add(hint);
-                y += hint.PreferredHeight;
-                return hint;
-            }
-
-            Caption("Provider", y);
-            _provider.Left = fieldX; _provider.Top = y; _provider.Width = 200;
             _provider.DropDownStyle = ComboBoxStyle.DropDownList;
             _provider.Items.AddRange(LlmProviders.All);
+            _provider.Width = Dpi.Scale(200);
 
-            // A different provider is a different catalogue. Guarded because
-            // assigning SelectedItem during load raises this too, and at that
-            // point the key has not been read yet.
             // A different provider is a different list, and the model that was
             // chosen for the old one is meaningless under the new one - leaving
             // claude-opus-5 selected under Google saves a pair that can only fail
@@ -152,11 +114,7 @@ namespace Supervertaler.PromptEditor
                 // After the models: which value applies depends on the model too.
                 ShowParallel();
             };
-            Controls.Add(_provider);
-            y += rowH;
-
-            Caption("Model", y);
-            _model.Left = fieldX; _model.Top = y; _model.Width = fieldW;
+            layout.Row("Provider", _provider);
 
             // Editable on purpose. The list comes from the provider, so it cannot
             // cover a gateway, a local model, or anything the endpoint declines to
@@ -177,21 +135,22 @@ namespace Supervertaler.PromptEditor
                 ShowCloudWarning();
                 FollowParallel();
             };
-            Controls.Add(_model);
-            y += rowH;
+            layout.Row("Model", _model);
 
             // The short list is the default and the whole inventory is one tick
             // away, because a translator in a hurry needs a list they can read,
             // and a model released after this build has to be reachable anyway.
             _fetchModels.Text = "Fetch list";
-            _fetchModels.Left = fieldX; _fetchModels.Top = y; _fetchModels.Width = 84; _fetchModels.Height = 25;
+            _fetchModels.AutoSize = true;
+            _fetchModels.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            _fetchModels.MinimumSize = new Size(Dpi.Scale(84), 0);
             _fetchModels.Click += FetchModels;
-            Controls.Add(_fetchModels);
 
             _showAllModels.Text = "Show all models";
-            _showAllModels.Left = fieldX + 94; _showAllModels.Top = y + 4; _showAllModels.AutoSize = true;
+            _showAllModels.AutoSize = true;
+            _showAllModels.Margin = new Padding(Dpi.Scale(10), Dpi.Scale(6), 0, 0);
             _showAllModels.CheckedChanged += (s, e) => { if (!_loading) ShowModels(); };
-            Controls.Add(_showAllModels);
+            layout.Row(null, DialogLayout.Pair(_fetchModels, _showAllModels, rightKeepsItsSize: true));
 
             var modelTips = new ToolTip();
             modelTips.SetToolTip(_fetchModels,
@@ -201,164 +160,54 @@ namespace Supervertaler.PromptEditor
                 "Off: the short list \u2013 the few models worth recommending, with a verdict "
                 + "each. On: everything the provider's own list returned as well.");
 
-            y += 29;
-
-            // One line, fixed, ellipsised. The other hints on this form wrap and
-            // then report how tall they became, which is right for text that is
-            // written once - but this one is rewritten at runtime with whatever a
-            // provider says went wrong, and a two-line failure message would
+            // One line, ellipsised. This one is rewritten at runtime with whatever
+            // a provider says went wrong, and a two-line failure message would
             // reflow a dialog that has already been laid out.
-            _modelStatus = new Label
-            {
-                Left = fieldX,
-                Top = y,
-                Width = fieldW,
-                Height = 17,
-                AutoSize = false,
-                AutoEllipsis = true,
-                ForeColor = SystemColors.GrayText
-            };
-            Controls.Add(_modelStatus);
-            y += 25;
+            _modelStatus = layout.Row(null, DialogLayout.Line(SystemColors.GrayText));
 
-            Caption("Endpoint", y);
-            _endpoint.Left = fieldX; _endpoint.Top = y; _endpoint.Width = fieldW;
-            Controls.Add(_endpoint);
-            y += 26;
+            layout.Row("Endpoint", _endpoint);
+            // One line, like the model status: rewritten whenever the provider changes.
+            _endpointHint = layout.Row(null, DialogLayout.Line(SystemColors.GrayText));
 
-            // Fixed and ellipsised, like the model status above, because it is
-            // rewritten whenever the provider changes - after the layout below
-            // it has been placed from its height.
-            _endpointHint = new Label
-            {
-                Left = fieldX,
-                Top = y,
-                Width = fieldW,
-                Height = 17,
-                AutoSize = false,
-                AutoEllipsis = true,
-                ForeColor = SystemColors.GrayText
-            };
-            Controls.Add(_endpointHint);
-            y += 17 + 10;
-
-            Caption("Parallel requests", y);
-            _parallel.Left = fieldX; _parallel.Top = y; _parallel.Width = 70;
             _parallel.Minimum = 1; _parallel.Maximum = 16;
-            Controls.Add(_parallel);
+            _parallel.Width = Dpi.Scale(70);
+            // It says what is kept apart and what to choose, so it wraps.
+            layout.Row("Parallel requests", DialogLayout.Pair(_parallel, DialogLayout.Hint(ProviderText.ParallelHint)));
 
-            // Two lines: it says what is kept apart and what to choose.
-            var parallelHint = new Label
-            {
-                Text = ProviderText.ParallelHint,
-                Left = fieldX + 84, Top = y + 3, AutoSize = true,
-                MaximumSize = new Size(fieldW - 84, 0),
-                ForeColor = SystemColors.GrayText
-            };
-            Controls.Add(parallelHint);
-            y += Math.Max(rowH, parallelHint.PreferredHeight + 10);
-
-            Caption("Segments per batch", y);
-            _batchSize.Left = fieldX; _batchSize.Top = y; _batchSize.Width = 70;
             _batchSize.Minimum = 1; _batchSize.Maximum = 100;
-            Controls.Add(_batchSize);
-            var batchHint = new Label
+            _batchSize.Width = Dpi.Scale(70);
+            layout.Row("Segments per batch", DialogLayout.Pair(_batchSize,
+                DialogLayout.Hint("Pre-translate only; memoQ caps a batch at about 10.")));
+
+            CheckBox Tick(CheckBox box, string text)
             {
-                Text = "Pre-translate only; memoQ caps a batch at about 10.",
-                Left = fieldX + 84, Top = y + 3, AutoSize = true, ForeColor = SystemColors.GrayText
-            };
-            Controls.Add(batchHint);
-            y += rowH + 6;
+                box.Text = text;
+                box.AutoSize = true;
+                box.Margin = new Padding(Dpi.Scale(3), Dpi.Scale(2), Dpi.Scale(3), Dpi.Scale(2));
+                return box;
+            }
 
-            _useTerminology.Text = "Send memoQ's termbase hits and forbidden terms to the model";
-            _useTerminology.Left = fieldX; _useTerminology.Top = y; _useTerminology.Width = fieldW;
-            Controls.Add(_useTerminology);
-            y += 26;
-
-            _useDocumentContext.Text = "Send the document, confirmed segments and project metadata to the model";
-            _useDocumentContext.Left = fieldX; _useDocumentContext.Top = y; _useDocumentContext.Width = fieldW;
+            layout.Row(null, Tick(_useTerminology, "Send memoQ's termbase hits and forbidden terms to the model"));
+            layout.Row(null, Tick(_useDocumentContext, "Send the document, confirmed segments and project metadata to the model"));
             _useDocumentContext.CheckedChanged += (s, e) => ShowWholeDocumentState();
-            Controls.Add(_useDocumentContext);
-            y += 26;
 
             // Under the box it depends on, indented to say so. Off by default:
             // every lookup then carries the whole document.
-            _sendWholeDocument.Text = "Send long documents whole (up to about 130,000 words; costs more)";
-            _sendWholeDocument.Left = fieldX + 18; _sendWholeDocument.Top = y; _sendWholeDocument.Width = fieldW - 18;
-            Controls.Add(_sendWholeDocument);
-            y += 26;
+            layout.Indented(Tick(_sendWholeDocument, "Send long documents whole (up to about 130,000 words; costs more)"));
 
             // Which bank is chosen per job, on the panel; whether one is sent at
             // all is a standing choice, so it lives here with the other two.
-            _sendMemoryBank.Text = "Send the memory bank to the model";
-            _sendMemoryBank.Left = fieldX; _sendMemoryBank.Top = y; _sendMemoryBank.Width = fieldW;
-            Controls.Add(_sendMemoryBank);
-            y += 26;
-
-            _keepRepetitions.Text = "Keep repetitions consistent in Pre-translate";
-            _keepRepetitions.Left = fieldX; _keepRepetitions.Top = y; _keepRepetitions.Width = fieldW;
-            Controls.Add(_keepRepetitions);
-            y += 26;
-
-            _bridgeMode.Text = "Pre-translate via Claude Desktop (MCP) instead of the API key";
-            _bridgeMode.Left = fieldX; _bridgeMode.Top = y; _bridgeMode.Width = fieldW;
-            Controls.Add(_bridgeMode);
-
-            // These three lines are longer than the column they were given, and the
-            // dialog is laid out in fixed pixels against a font it no longer uses:
-            // Segoe UI is wider than the Microsoft Sans Serif this was measured
-            // against, and two of the three were clipped mid-sentence by it.
-            //
-            // Measured rather than widened by a guess, so that a larger UI font or a
-            // higher DPI cannot clip them again. The dialog grows if it has to; the
-            // buttons are placed off ClientSize.Width further down and follow.
-            var boxes = new[] { _useTerminology, _useDocumentContext, _sendMemoryBank, _keepRepetitions, _bridgeMode };
-            var widest = 0;
-            foreach (var box in boxes)
-            {
-                // Asked of the box, tick and gap included. The text's width plus
-                // 24 came out 6 pixels short of it, which clipped whichever line
-                // was the longest.
-                var needed = box.PreferredSize.Width;
-                if (needed > widest) widest = needed;
-            }
-
-            // The indented box is measured with its indent.
-            var wholeNeeded = _sendWholeDocument.PreferredSize.Width + 18;
-            if (wholeNeeded > widest) widest = wholeNeeded;
-
-            if (fieldX + widest + 16 > ClientSize.Width)
-                ClientSize = new Size(fieldX + widest + 16, ClientSize.Height);
-
-            foreach (var box in boxes) box.Width = widest;
-            _sendWholeDocument.Width = widest - 18;
-
-            // The fields above were laid out to the column before the checkboxes
-            // were measured, so a dialog the checkboxes widened left them
-            // stopping well short of the lines below. They are one line each and
-            // can simply be stretched; everything from here down is laid out to
-            // the dialog's own width.
-            var wide = ClientSize.Width - fieldX - 16;
-            _model.Width = wide;
-            _modelStatus.Width = wide;
-            _endpoint.Width = wide;
-            _endpointHint.Width = wide;
-
-            y += 24;
-            Hint("Pre-translate then only hands the segments to the chat and inserts the translations it "
-                + "sends back. Suggestions as you move through segments still use the API key.", fieldX, wide);
-            y += 14;
+            layout.Row(null, Tick(_sendMemoryBank, "Send the memory bank to the model"));
+            layout.Row(null, Tick(_keepRepetitions, "Keep repetitions consistent in Pre-translate"));
+            layout.Row(null, Tick(_bridgeMode, "Pre-translate via Claude Desktop (MCP) instead of the API key"));
+            layout.Indented(DialogLayout.Hint("Pre-translate then only hands the segments to the chat and inserts the "
+                + "translations it sends back. Suggestions as you move through segments still use the API key."));
 
             // Not about the model, but a standing choice like the ones above, and
             // the place the first-start question says it can be changed.
-            _usageStats.Text = "Send anonymous usage statistics when memoQ starts";
-            _usageStats.Left = fieldX; _usageStats.Top = y; _usageStats.Width = wide;
-            _usageStats.AutoSize = true;
-            Controls.Add(_usageStats);
-            y += 24;
-            Hint("A random ID, the plugin, Windows and memoQ versions, your system language, the "
-                + "processor type and any virtual machine - never your documents or translations.", fieldX, wide);
-            y += 14;
+            layout.Row(null, Tick(_usageStats, "Send anonymous usage statistics when memoQ starts"));
+            layout.Indented(DialogLayout.Hint("A random ID, the plugin, Windows and memoQ versions, your system language, the "
+                + "processor type and any virtual machine - never your documents or translations."));
 
             // The team folder is set in Supervertaler for Trados and memoQ follows
             // it, so this is a report, not a setting. Only shown when one is set,
@@ -366,10 +215,9 @@ namespace Supervertaler.PromptEditor
             var team = TeamFolderStatus.Line();
             if (team != null)
             {
-                Caption("Team folder", y);
-                var line = Hint(team + " Set in Supervertaler for Trados.", fieldX, wide);
+                var line = layout.Row("Team folder", DialogLayout.Hint(team + " Set in Supervertaler for Trados."));
+                line.Margin = new Padding(line.Margin.Left, Dpi.Scale(6), line.Margin.Right, Dpi.Scale(8));
                 if (TeamFolderStatus.FellBack) line.ForeColor = Color.Firebrick;
-                y += 14;
             }
 
             // No memory bank here. It sits on the main window's context bar with
@@ -378,46 +226,38 @@ namespace Supervertaler.PromptEditor
             // whereas this dialog is provider, model and endpoint, which are set
             // once. It was here first only because it is STORED like the settings
             // below, which turned out to be the wrong test.
-            Caption("API key", y);
-            _apiKey.Left = fieldX; _apiKey.Top = y; _apiKey.Width = wide;
             _apiKey.UseSystemPasswordChar = true;
             _apiKey.TextChanged += (s, e) => ShowKeyShape();
-            Controls.Add(_apiKey);
-            y += 26;
-            // Laid out at the height of the longest note it may have to show, so a
-            // key that cannot be read here is explained in full, not cut off; with
-            // none, one line as before.
-            var longest = LlmProviders.All.Select(KeyProblem).Where(p => p != null)
-                .OrderByDescending(p => p.Length).FirstOrDefault();
-            _apiKeySource = Hint(longest ?? string.Empty, fieldX, wide);
-            y += 6;
-            Hint("Leave it as it is to keep using the key shown. Supervertaler for Trados keeps its keys "
-                + "in the same data folder, so a key rotated there is picked up here.", fieldX, wide);
-            y += 16;
+            layout.Row("API key", _apiKey);
 
-            // The window is sized to the layout rather than the layout trusted to
-            // fit a guessed window: hint heights depend on the display's scaling.
-            ClientSize = new Size(ClientSize.Width, y + 44);
+            // Room for the longest note it may have to show, so a key that cannot
+            // be read here is explained in full, not cut off.
+            _apiKeySource = layout.Row(null, DialogLayout.Hint(string.Empty));
+            layout.Reserve(_apiKeySource, LlmProviders.All.Select(KeyProblem).Where(p => p != null)
+                .Concat(LlmProviders.All.Select(p => "No API key is set for " + p + "."))
+                .Concat(LlmProviders.All.Select(ProviderText.KeyNote)).ToArray());
+            layout.Row(null, DialogLayout.Hint("Leave it as it is to keep using the key shown. Supervertaler for Trados keeps "
+                + "its keys in the same data folder, so a key rotated there is picked up here."));
 
-            var ok = new Button
-            {
-                Text = "OK", DialogResult = DialogResult.OK,
-                Left = ClientSize.Width - 184, Top = ClientSize.Height - 38, Width = 84, Height = 26
-            };
+            layout.Bottom(new Panel { Height = 0, Margin = Padding.Empty }, fill: true);
+            var ok = layout.Bottom(DialogLayout.Button("OK"));
+            ok.DialogResult = DialogResult.OK;
             ok.Click += (s, e) => Save();
-            Controls.Add(ok);
 
-            var cancel = new Button
-            {
-                Text = "Cancel", DialogResult = DialogResult.Cancel,
-                Left = ClientSize.Width - 94, Top = ClientSize.Height - 38, Width = 84, Height = 26
-            };
-            Controls.Add(cancel);
+            var cancel = layout.Bottom(DialogLayout.Button("Cancel"));
+            cancel.DialogResult = DialogResult.Cancel;
 
             AcceptButton = ok;
             CancelButton = cancel;
 
             LoadCurrent();
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            // The font is final now.
+            _layout.Fit();
+            base.OnLoad(e);
         }
 
         /// <summary>

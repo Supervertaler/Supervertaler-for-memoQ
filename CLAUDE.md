@@ -782,6 +782,19 @@ fields**, not properties. They can only be set through the
 `(TGeneralSettings, TSecureSettings)` constructor. Use
 `SupervertalerSettings.Create(...)`, never an object initialiser.
 
+**A dialogue placed in pixels does not scale, whatever `AutoScaleMode` says (2026-12-19).**
+Both settings dialogues set `AutoScaleDimensions` (96) and `AutoScaleMode.Dpi` and placed
+every control at a 100% pixel offset. Measured in a DPI-aware process at 250%: the text came
+out at 250% and every Left, Top, Height and row step at 100%, so captions overlapped the row
+below and buttons were cut in half. memoQ is DPI-aware (`SetProcessDPIAware` in MemoQ.exe), so
+Windows does not stretch it either, and WinForms' `DeviceDpi` answers 96 in it. Settings\DialogLayout.cs
+lays them out in TableLayoutPanels from the font, with `AutoScaleMode.None` and every fixed number
+through `Dpi.Scale`; it sizes the dialogue from its content in `OnLoad` and scrolls past the
+working area. `tools/settings-dpi-test.ps1` checks both at 100%, 125% and 250% (the scales other
+than the screen's are simulated by giving the fonts and `Dpi` that scale before the dialogue is
+built) and saves pictures to `dist\dialog-dpi\`. Other editor forms still placed in pixels
+(AutoPrompt, ChooserForm, TermbasesDialog, TermsForm) have not been checked at 250%.
+
 **Git Bash mangles MSBuild switches.** Use `-p:` not `/p:` (a leading slash becomes
 a Windows path, so the property arrives as a second project argument), and set
 `MSYS2_ARG_CONV_EXCL="-p:"` — which then means `$PROJECT` must be passed through

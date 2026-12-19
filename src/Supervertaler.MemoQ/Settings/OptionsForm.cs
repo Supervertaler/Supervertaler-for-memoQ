@@ -94,6 +94,8 @@ namespace Supervertaler.MemoQ.Settings
             return _syncNotice == null ? note : note + Environment.NewLine + _syncNotice;
         }
 
+        private DialogLayout _layout;
+
         private void BuildLayout()
         {
             Text = "Supervertaler";
@@ -102,37 +104,16 @@ namespace Supervertaler.MemoQ.Settings
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterParent;
-            // Everything below is placed in pixels at 96 DPI (100%), so the form
-            // has to say that is its baseline. memoQ is DPI-aware, which means
-            // Windows does not stretch this window, and with AutoScaleMode.Font
-            // and no AutoScaleDimensions WinForms had nothing to scale from
-            // either: at 250% the text came out at 250% inside a 100% layout,
-            // overlapping and cut off (seen 2026-11-30 on a high-resolution
-            // laptop). The editor's forms do the same, for the same reason.
-            AutoScaleDimensions = new SizeF(96F, 96F);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            ClientSize = new Size(660, 686);
+
+            // Laid out by WinForms from the font, never in pixels: see
+            // DialogLayout for why the pixel layout broke at 250%.
+            var layout = _layout = new DialogLayout(this, 500);
 
             // The ? in the title bar. This dialog is most of the plugin's UI, so
             // it is also the only place the documentation can be reached from
             // inside memoQ.
             HelpLinks.Attach(this, HelpLinks.GettingStarted);
 
-            var y = 14;
-            const int labelX = 14;
-            const int fieldX = 150;
-            const int fieldW = 496;
-            const int rowH = 30;
-
-            Label Caption(string text, int top)
-            {
-                var l = new Label { Text = text, Left = labelX, Top = top + 3, Width = 130, AutoSize = false };
-                Controls.Add(l);
-                return l;
-            }
-
-            Caption("Provider", y);
-            _provider.Left = fieldX; _provider.Top = y; _provider.Width = fieldW;
             _provider.DropDownStyle = ComboBoxStyle.DropDownList;
             _provider.Items.AddRange(LlmProviders.All);
 
@@ -158,11 +139,7 @@ namespace Supervertaler.MemoQ.Settings
                 // After the models: which value applies depends on the model too.
                 ShowParallel();
             };
-            Controls.Add(_provider);
-            y += rowH;
-
-            Caption("Model", y);
-            _model.Left = fieldX; _model.Top = y; _model.Width = fieldW;
+            layout.Row("Provider", _provider);
 
             // Editable, and it was a plain text box until now - which meant this
             // dialog, the one the setup guide sends people to first, asked them to
@@ -185,18 +162,19 @@ namespace Supervertaler.MemoQ.Settings
                 ShowCloudWarning();
                 FollowParallel();
             };
-            Controls.Add(_model);
-            y += rowH;
+            layout.Row("Model", _model);
 
             _fetchModels.Text = "Fetch list";
-            _fetchModels.Left = fieldX; _fetchModels.Top = y; _fetchModels.Width = 96; _fetchModels.Height = 25;
+            _fetchModels.AutoSize = true;
+            _fetchModels.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            _fetchModels.MinimumSize = new Size(Dpi.Scale(85), 0);
             _fetchModels.Click += OnFetchModelsClicked;
-            Controls.Add(_fetchModels);
 
             _showAllModels.Text = "Show all models";
-            _showAllModels.Left = fieldX + 106; _showAllModels.Top = y + 4; _showAllModels.AutoSize = true;
+            _showAllModels.AutoSize = true;
+            _showAllModels.Margin = new Padding(Dpi.Scale(10), Dpi.Scale(6), 0, 0);
             _showAllModels.CheckedChanged += (s, e) => { if (!_loading) ShowModels(); };
-            Controls.Add(_showAllModels);
+            layout.Row(null, DialogLayout.Pair(_fetchModels, _showAllModels, rightKeepsItsSize: true));
 
             var modelTips = new ToolTip();
             modelTips.SetToolTip(_fetchModels,
@@ -206,182 +184,89 @@ namespace Supervertaler.MemoQ.Settings
                 "Off: the short list \u2013 the few models worth recommending, with a verdict "
                 + "each. On: everything the provider's own list returned as well.");
 
-            y += 29;
-
-            // One line, fixed, ellipsised. This label is rewritten at runtime with
+            // One line, ellipsised. This label is rewritten at runtime with
             // whatever a provider says went wrong, and a two-line failure message
             // would reflow a dialog that has already been laid out.
-            _modelNote = new Label
-            {
-                Left = fieldX, Top = y, Width = fieldW, Height = 17,
-                AutoSize = false, AutoEllipsis = true, ForeColor = SystemColors.GrayText
-            };
-            Controls.Add(_modelNote);
-            y += 25;
+            _modelNote = layout.Row(null, DialogLayout.Line(SystemColors.GrayText));
 
-            Caption("API key", y);
-            _apiKey.Left = fieldX; _apiKey.Top = y; _apiKey.Width = fieldW;
             _apiKey.UseSystemPasswordChar = true;
             _apiKey.TextChanged += (s, e) => ShowKeyShape();
-            Controls.Add(_apiKey);
-            y += rowH - 6;
+            layout.Row("API key", _apiKey);
 
             // Said as it is typed rather than after the request fails. A provider
             // answering a key from another service says the key is incorrect,
             // which is true and the least useful way to put it.
-            _apiKeyNote = new Label
-            {
-                Left = fieldX, Top = y, Width = fieldW, Height = 17,
-                AutoSize = false, AutoEllipsis = true, ForeColor = Color.Firebrick
-            };
-            Controls.Add(_apiKeyNote);
-
-            // One line, unless a key cannot be read on this computer: core's note
-            // then says why and what to do, and it is read in full or not at all.
-            // Room is made only when there is such a note, measured at the font in
-            // use, so the dialog is laid out once and otherwise unchanged.
             //
-            // The font is already at the screen's real size while the layout is
-            // still in 96-DPI pixels (it is scaled once, when the form loads), so
-            // the measurement is taken at the real width and brought back to
-            // 96-DPI pixels - otherwise the note would be scaled twice.
-            // Dpi.System, not DeviceDpi, which answers 96 inside memoQ.
-            var dpi = Dpi.System;
-            foreach (var provider in LlmProviders.All)
-            {
-                var problem = KeyProblem(provider);
-                if (problem == null) continue;
-                _apiKeyNote.Text = problem;
-                var measured = _apiKeyNote.GetPreferredSize(new Size(fieldW * dpi / 96, 0)).Height * 96 / dpi;
-                _apiKeyNote.Height = Math.Max(_apiKeyNote.Height, measured + 1);
-            }
-            _apiKeyNote.Text = string.Empty;
-            y += 24 + (_apiKeyNote.Height - 17);
+            // One line, unless a key cannot be read on this computer: core's note
+            // then says why and what to do, and it is read in full or not at all,
+            // so room is kept for the longest such note.
+            _apiKeyNote = layout.Row(null, DialogLayout.Hint(string.Empty));
+            _apiKeyNote.ForeColor = Color.Firebrick;
+            layout.Reserve(_apiKeyNote, LlmProviders.All.Select(KeyProblem).Where(p => p != null)
+                .Concat(LlmProviders.All.Select(ProviderText.KeyNote)).ToArray());
 
-            Caption("Endpoint", y);
-            _endpoint.Left = fieldX; _endpoint.Top = y; _endpoint.Width = fieldW;
-            Controls.Add(_endpoint);
-            y += rowH - 6;
+            layout.Row("Endpoint", _endpoint);
 
-            // Rewritten for each provider, so fixed and ellipsised like the notes
-            // above rather than sized to whichever text it held first.
-            _endpointHint = new Label
-            {
-                Left = fieldX, Top = y, Width = fieldW, Height = 17,
-                AutoSize = false, AutoEllipsis = true,
-                ForeColor = SystemColors.GrayText
-            };
-            Controls.Add(_endpointHint);
-            y += 26;
+            // Rewritten for each provider, so one line, like the notes above.
+            _endpointHint = layout.Row(null, DialogLayout.Line(SystemColors.GrayText));
 
-            Caption("Parallel requests", y);
-            _maxParallel.Left = fieldX; _maxParallel.Top = y; _maxParallel.Width = 70;
             _maxParallel.Minimum = 1; _maxParallel.Maximum = 16;
-            Controls.Add(_maxParallel);
-
-            // Two lines: it says what is kept apart and what to choose. Wrapped and
-            // then asked how tall it became, so the row below starts under it.
-            var parallelHint = new Label
-            {
-                Text = ProviderText.ParallelHint,
-                Left = fieldX + 82, Top = y + 3, AutoSize = true,
-                MaximumSize = new Size(fieldW - 82, 0),
-                ForeColor = SystemColors.GrayText
-            };
-            Controls.Add(parallelHint);
-            y += Math.Max(rowH, parallelHint.PreferredHeight + 10);
+            _maxParallel.Width = Dpi.Scale(70);
+            // It says what is kept apart and what to choose, so it wraps.
+            layout.Row("Parallel requests", DialogLayout.Pair(_maxParallel, DialogLayout.Hint(ProviderText.ParallelHint)));
 
             // Segments per batch during Pre-translate. Matters beyond cost:
             // prompts written for batch translation refer to segment numbers, and
-            // only get them when several segments travel together. Called
-            // "Segments per request" until 0.1.20, which did not fit the caption's
-            // 130 pixels in memoQ's font and showed as "Segments per".
-            Caption("Segments per batch", y);
-            _batchSize.Left = fieldX; _batchSize.Top = y; _batchSize.Width = 70;
-            _batchSize.Minimum = 1; _batchSize.Maximum = 100;
-            Controls.Add(_batchSize);
-
+            // only get them when several segments travel together.
+            //
             // memoQ decides how many segments it hands the plugin at a time — 10
             // on a measured Pre-translate run — and this setting can only
             // subdivide that array, never combine across calls. Above memoQ's own
             // chunk size it therefore does nothing, which is worth saying rather
             // than letting someone set 100 and wonder why nothing changed.
-            var batchHint = new Label
+            _batchSize.Minimum = 1; _batchSize.Maximum = 100;
+            _batchSize.Width = Dpi.Scale(70);
+            layout.Row("Segments per batch", DialogLayout.Pair(_batchSize,
+                DialogLayout.Hint("Pre-translate only; memoQ caps a batch at about 10.")));
+
+            CheckBox Tick(CheckBox box, string text)
             {
-                Text = "Pre-translate only; memoQ caps a batch at about 10.",
-                Left = fieldX + 82, Top = y + 3, AutoSize = true,
-                ForeColor = SystemColors.GrayText
-            };
-            Controls.Add(batchHint);
-            y += rowH;
+                box.Text = text;
+                box.AutoSize = true;
+                box.Margin = new Padding(Dpi.Scale(3), Dpi.Scale(2), Dpi.Scale(3), Dpi.Scale(2));
+                return box;
+            }
 
-            _useTerminology.Text = "Send memoQ's termbase hits and forbidden terms to the model";
-            _useTerminology.Left = fieldX; _useTerminology.Top = y; _useTerminology.AutoSize = true;
-            Controls.Add(_useTerminology);
-            y += 24;
-
-            _useDocumentContext.Text = "Send the document, confirmed segments and project metadata to the model";
-            _useDocumentContext.Left = fieldX; _useDocumentContext.Top = y; _useDocumentContext.AutoSize = true;
+            layout.Row(null, Tick(_useTerminology, "Send memoQ's termbase hits and forbidden terms to the model"));
+            layout.Row(null, Tick(_useDocumentContext, "Send the document, confirmed segments and project metadata to the model"));
             _useDocumentContext.CheckedChanged += (s, e) => ShowWholeDocumentState();
-            Controls.Add(_useDocumentContext);
-            y += 24;
 
             // Under the box it depends on, indented to say so. Off by default:
             // every lookup then carries the whole document (DocumentContext).
-            _sendWholeDocument.Text = "Send long documents whole (up to about 130,000 words; costs more)";
-            _sendWholeDocument.Left = fieldX + 18; _sendWholeDocument.Top = y; _sendWholeDocument.AutoSize = true;
-            Controls.Add(_sendWholeDocument);
-            y += 24;
-
-            _sendMemoryBank.Text = "Send the memory bank to the model";
-            _sendMemoryBank.Left = fieldX; _sendMemoryBank.Top = y; _sendMemoryBank.AutoSize = true;
-            Controls.Add(_sendMemoryBank);
-            y += 24;
+            layout.Indented(Tick(_sendWholeDocument, "Send long documents whole (up to about 130,000 words; costs more)"));
+            layout.Row(null, Tick(_sendMemoryBank, "Send the memory bank to the model"));
 
             // The same sentence gets the same translation throughout a
             // Pre-translate (PreTranslateRuns). On by default, as in Trados.
-            _keepRepetitions.Text = "Keep repetitions consistent in Pre-translate";
-            _keepRepetitions.Left = fieldX; _keepRepetitions.Top = y; _keepRepetitions.AutoSize = true;
-            Controls.Add(_keepRepetitions);
-            y += 24;
+            layout.Row(null, Tick(_keepRepetitions, "Keep repetitions consistent in Pre-translate"));
 
             // Named for the question it answers — who translates? — rather than
             // for the plumbing. "Bridge" stays the internal term (MemoQBridge,
             // the handshake file); the user-facing word is MCP, the thing they
             // actually set up.
-            _bridgeMode.Text = "Pre-translate via Claude Desktop (MCP) instead of the API key above";
-            _bridgeMode.Left = fieldX; _bridgeMode.Top = y; _bridgeMode.AutoSize = true;
-            Controls.Add(_bridgeMode);
-            y += 20;
-
-            var bridgeHint = new Label
-            {
-                Text = "Pre-translate then only hands the segments to the chat and inserts the translations it sends back; "
-                     + "nothing is charged to the API key. Suggestions as you move through segments still use the API key.",
-                Left = fieldX + 18, Top = y, Width = fieldW - 18, Height = 50, AutoSize = false,
-                ForeColor = SystemColors.GrayText
-            };
-            Controls.Add(bridgeHint);
-            y += 58;
+            layout.Row(null, Tick(_bridgeMode, "Pre-translate via Claude Desktop (MCP) instead of the API key above"));
+            layout.Indented(DialogLayout.Hint(
+                "Pre-translate then only hands the segments to the chat and inserts the translations it sends back; "
+                + "nothing is charged to the API key. Suggestions as you move through segments still use the API key."));
 
             // The one feature that watches the keyboard, so it has a switch. It
             // is off nowhere else: the shortcut is swallowed only while memoQ is
             // the window in front, and only with Alt held and nothing else.
-            _quickTerm.Text = "Alt+Up in the grid collects a term for the project termbase";
-            _quickTerm.Left = fieldX; _quickTerm.Top = y; _quickTerm.AutoSize = true;
-            Controls.Add(_quickTerm);
-            y += 20;
-
-            var quickTermHint = new Label
-            {
-                Text = "Select a word, press Alt+Up, select its translation, press Alt+Up again. "
-                     + "Outside memoQ the shortcut does nothing, so Alt+Up still opens the parent folder in Explorer. "
-                     + "Takes effect straight away; no restart.",
-                Left = fieldX + 18, Top = y, Width = fieldW - 18, Height = 50, AutoSize = false,
-                ForeColor = SystemColors.GrayText
-            };
-            Controls.Add(quickTermHint);
-            y += 58;
+            layout.Row(null, Tick(_quickTerm, "Alt+Up in the grid collects a term for the project termbase"));
+            layout.Indented(DialogLayout.Hint(
+                "Select a word, press Alt+Up, select its translation, press Alt+Up again. "
+                + "Outside memoQ the shortcut does nothing, so Alt+Up still opens the parent folder in Explorer. "
+                + "Takes effect straight away; no restart."));
 
             // The shared prompt library, the same folder the Trados plugin reads.
             // Selecting one stores its path, not its text, so a prompt edited
@@ -391,134 +276,83 @@ namespace Supervertaler.MemoQ.Settings
             // add-in owns no ribbon button, no menu item and no panel, so this
             // dialog is the single UI surface available — without it a memoQ user
             // could pick a prompt but never write or correct one.
-            Caption("Prompt", y);
-            const int editW = 86;
-            _promptPick.Left = fieldX; _promptPick.Top = y; _promptPick.Width = fieldW - editW - 6;
             _promptPick.DropDownStyle = ComboBoxStyle.DropDownList;
             _promptPick.SelectedIndexChanged += OnPromptPicked;
-            Controls.Add(_promptPick);
-
-            var editPrompts = new Button
-            {
-                Text = "Edit…",
-                Left = fieldX + fieldW - editW,
-                Top = y - 1,
-                Width = editW,
-                Height = _promptPick.Height + 2
-            };
+            var editPrompts = DialogLayout.Button("Edit…");
             editPrompts.Click += OnEditPrompts;
-            Controls.Add(editPrompts);
-            y += rowH;
+            var promptRow = DialogLayout.Pair(_promptPick, editPrompts, rightKeepsItsSize: true);
+            // The box takes the spare width, the button keeps its own.
+            promptRow.ColumnStyles[0] = new ColumnStyle(SizeType.Percent, 100);
+            promptRow.ColumnStyles[1] = new ColumnStyle(SizeType.AutoSize);
+            _promptPick.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top;
+            editPrompts.Margin = new Padding(Dpi.Scale(6), 0, 0, 0);
+            layout.Row("Prompt", promptRow);
 
             // Under Prompt because the two answer the same question - what does
             // the model know before it is shown a segment - and are what a
             // translator changes when moving from one client to another.
-            Caption("Memory bank", y);
-            _memoryBank.Left = fieldX; _memoryBank.Top = y; _memoryBank.Width = fieldW - editW - 6;
             _memoryBank.DropDownStyle = ComboBoxStyle.DropDownList;
-            Controls.Add(_memoryBank);
-            y += 26;
+            layout.Row("Memory bank", _memoryBank);
+            _memoryBankNote = layout.Row(null, DialogLayout.Hint(MemoryBankPicker.ProjectNote()));
 
-            // Its final text now, not in LoadCurrent: the row below is placed
-            // from this label's height, so it has to know what it is going to say.
-            _memoryBankNote = MemoryBankPicker.Hint(
-                MemoryBankPicker.ProjectNote(), fieldX, fieldW - editW - 6, y);
-            Controls.Add(_memoryBankNote);
-            y += _memoryBankNote.PreferredHeight + 8;
-
-            Caption("Instructions", y);
-            _systemPrompt.Left = fieldX; _systemPrompt.Top = y; _systemPrompt.Width = fieldW;
-            _systemPrompt.Height = 170;
+            _systemPrompt.Height = Dpi.Scale(170);
             _systemPrompt.Multiline = true;
             _systemPrompt.ScrollBars = ScrollBars.Vertical;
             _systemPrompt.AcceptsReturn = true;
             _systemPrompt.Font = new Font(FontFamily.GenericMonospace, 8.5f);
-            Controls.Add(_systemPrompt);
-            y += 178;
-
-            var promptHint = new Label
-            {
-                Text = "{SOURCE_LANG} and {TARGET_LANG} are replaced with the project's languages.",
-                Left = fieldX, Top = y, AutoSize = true,
-                ForeColor = SystemColors.GrayText
-            };
-            Controls.Add(promptHint);
-            y += 26;
+            layout.Row("Instructions", _systemPrompt);
+            layout.Row(null, DialogLayout.Hint("{SOURCE_LANG} and {TARGET_LANG} are replaced with the project's languages."));
 
             _test.Text = "Test connection";
-            _test.Left = fieldX; _test.Top = y; _test.Width = 120; _test.Height = 27;
+            _test.AutoSize = true;
+            _test.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            _test.MinimumSize = new Size(Dpi.Scale(120), 0);
             _test.Click += OnTestClicked;
-            Controls.Add(_test);
-
-            _status.Left = fieldX + 130; _status.Top = y + 6; _status.Width = fieldW - 130; _status.Height = 34;
+            _status.AutoSize = true;
+            DialogLayout.Wrap(_status);
             _status.ForeColor = SystemColors.GrayText;
-            Controls.Add(_status);
-
-            // The dialog is sized to the layout rather than the layout trusted to
-            // fit a height guessed once. The button row below anchors to the
-            // bottom edge, so a fixed height means any row added above it walks
-            // the last control underneath the buttons - silently, since nothing
-            // overlaps until it does.
-            ClientSize = new Size(ClientSize.Width, y + 40 + 12 + 40);
+            _status.Margin = new Padding(Dpi.Scale(8), Dpi.Scale(4), Dpi.Scale(3), 0);
+            layout.Row(null, DialogLayout.Pair(_test, _status));
+            // A failed test says why in up to 140 characters; room for it.
+            layout.Reserve(_status, new string('m', 70) + " " + new string('m', 70));
 
             // Confirmed segments are cached on disk so recall survives a restart.
             // That is confidential client text sitting in LocalAppData, so the user
             // gets a visible statement of how much there is and a one-click way to
             // destroy it — not buried in a menu, and not something they have to
             // find a folder path for.
-            var forget = new Button
-            {
-                Text = "Forget stored context",
-                Left = labelX, Top = ClientSize.Height - 40, Width = 150, Height = 27
-            };
+            var forget = layout.Bottom(DialogLayout.Button("Forget stored context", 150));
             forget.Click += OnForgetClicked;
-            Controls.Add(forget);
+
+            _storedInfo.AutoSize = false;
+            _storedInfo.AutoEllipsis = true;
+            _storedInfo.ForeColor = SystemColors.GrayText;
+            _storedInfo.TextAlign = ContentAlignment.MiddleLeft;
+            _storedInfo.Margin = new Padding(Dpi.Scale(6), 0, Dpi.Scale(6), 0);
+            layout.Bottom(_storedInfo, fill: true);
+            UpdateStoredInfo();
 
             // OK / Cancel / Help, in that order: the same button row memoQ's own
             // dialogs use, so Help is where a memoQ user looks for it.
-            //
-            // Laid out right-to-left from the form edge rather than with three
-            // hardcoded offsets. Adding Help pushed OK 92px left into the
-            // stored-context label, whose transparent box then clipped the "O" —
-            // deriving both from the same numbers stops that recurring.
-            const int btnW = 85;
-            const int btnH = 27;
-            const int btnGap = 7;
-
-            var rowTop = ClientSize.Height - 40;
-            var helpLeft = ClientSize.Width - labelX - btnW;
-            var cancelLeft = helpLeft - btnW - btnGap;
-            var okLeft = cancelLeft - btnW - btnGap;
-
-            _storedInfo.Left = labelX + 158; _storedInfo.Top = ClientSize.Height - 34;
-            _storedInfo.Width = okLeft - _storedInfo.Left - 12; _storedInfo.Height = 20;
-            _storedInfo.ForeColor = SystemColors.GrayText;
-            _storedInfo.AutoEllipsis = true;
-            Controls.Add(_storedInfo);
-            UpdateStoredInfo();
-
-            var ok = new Button
-            {
-                Text = "OK", DialogResult = DialogResult.OK,
-                Left = okLeft, Top = rowTop, Width = btnW, Height = btnH
-            };
+            var ok = layout.Bottom(DialogLayout.Button("OK"));
+            ok.DialogResult = DialogResult.OK;
             ok.Click += OnOkClicked;
 
-            var cancel = new Button
-            {
-                Text = "Cancel", DialogResult = DialogResult.Cancel,
-                Left = cancelLeft, Top = rowTop, Width = btnW, Height = btnH
-            };
+            var cancel = layout.Bottom(DialogLayout.Button("Cancel"));
+            cancel.DialogResult = DialogResult.Cancel;
 
-            var help = HelpLinks.CreateButton(HelpLinks.GettingStarted);
-            help.Left = helpLeft;
-            help.Top = rowTop;
+            layout.Bottom(HelpLinks.CreateButton(HelpLinks.GettingStarted));
 
-            Controls.Add(ok);
-            Controls.Add(cancel);
-            Controls.Add(help);
             AcceptButton = ok;
             CancelButton = cancel;
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            // The font is final now (memoQ's, at the screen's scale).
+            _storedInfo.Height = _storedInfo.Font.Height + Dpi.Scale(4);
+            _layout.Fit();
+            base.OnLoad(e);
         }
 
         /// <summary>What memoQ stored, kept so OK can tell an override from a copy.</summary>

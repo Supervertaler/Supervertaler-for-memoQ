@@ -316,23 +316,33 @@ finally {
 # its box. Neither showed up until someone opened the window, so the check is
 # here: build both dialogs and look for anything hanging off the bottom or
 # sitting on top of something else.
+#
+# Both dialogues are laid out in tables, sized when they load (DialogLayout), so
+# the form's OnLoad runs first, without showing it, and every table is checked:
+# children past their container's bottom (unless it scrolls), and siblings on
+# top of each other. tools\settings-dpi-test.ps1 checks the same at 100-250%.
+function AllControls($parent) { foreach ($c in $parent.Controls) { $c; AllControls $c } }
 function LayoutFaults($form) {
+    [void]$form.Handle
+    $form.GetType().GetMethod('OnLoad', [Reflection.BindingFlags]'Instance,NonPublic').Invoke($form, @([EventArgs]::Empty))
     $faults = @()
-    $controls = @($form.Controls)
-
-    foreach ($c in $controls) {
-        if ($c.Bottom -gt $form.ClientSize.Height) {
-            $faults += "$($c.GetType().Name) '$($c.Text)' ends at $($c.Bottom), past $($form.ClientSize.Height)"
+    foreach ($parent in @($form) + @(AllControls $form)) {
+        $controls = @($parent.Controls)
+        $scrolls = $parent -is [Windows.Forms.ScrollableControl] -and $parent.AutoScroll
+        foreach ($c in $controls) {
+            if (-not $scrolls -and $c.Bottom -gt $parent.ClientSize.Height) {
+                $faults += "$($c.GetType().Name) '$($c.Text)' ends at $($c.Bottom), past $($parent.ClientSize.Height)"
+            }
         }
-    }
 
-    # Overlap between the two things most likely to collide: a wrapped hint and
-    # whatever was placed underneath it.
-    for ($i = 0; $i -lt $controls.Count; $i++) {
-        for ($j = $i + 1; $j -lt $controls.Count; $j++) {
-            $a = $controls[$i]; $b = $controls[$j]
-            if ($a.Bounds.IntersectsWith($b.Bounds)) {
-                $faults += "$($a.GetType().Name) '$($a.Text)' overlaps $($b.GetType().Name) '$($b.Text)'"
+        # Overlap between the two things most likely to collide: a wrapped hint and
+        # whatever was placed underneath it.
+        for ($i = 0; $i -lt $controls.Count; $i++) {
+            for ($j = $i + 1; $j -lt $controls.Count; $j++) {
+                $a = $controls[$i]; $b = $controls[$j]
+                if ($a.Bounds.IntersectsWith($b.Bounds)) {
+                    $faults += "$($a.GetType().Name) '$($a.Text)' overlaps $($b.GetType().Name) '$($b.Text)'"
+                }
             }
         }
     }
@@ -344,8 +354,9 @@ $options = [Activator]::CreateInstance($optionsT, [Reflection.BindingFlags]'Inst
     $null, @($settings), $null)
 try {
     $faults = LayoutFaults $options
-    Check ($faults.Count -eq 0 -and $options.Controls.Count -gt 10) `
-        "memoQ's options dialog lays out cleanly: $($options.Controls.Count) controls, $($faults.Count) fault(s)"
+    $count = @(AllControls $options).Count
+    Check ($faults.Count -eq 0 -and $count -gt 10) `
+        "memoQ's options dialog lays out cleanly: $count controls, $($faults.Count) fault(s)"
     $faults | ForEach-Object { Write-Host "     $_" }
 }
 finally { $options.Dispose() }
@@ -357,8 +368,9 @@ $settingsForm = [Activator]::CreateInstance($settingsFormT, [Reflection.BindingF
     $null, @(), $null)
 try {
     $faults = LayoutFaults $settingsForm
-    Check ($faults.Count -eq 0 -and $settingsForm.Controls.Count -gt 10) `
-        "the editor's translation settings lay out cleanly: $($settingsForm.Controls.Count) controls, $($faults.Count) fault(s)"
+    $count = @(AllControls $settingsForm).Count
+    Check ($faults.Count -eq 0 -and $count -gt 10) `
+        "the editor's translation settings lay out cleanly: $count controls, $($faults.Count) fault(s)"
     $faults | ForEach-Object { Write-Host "     $_" }
 }
 finally { $settingsForm.Dispose() }
