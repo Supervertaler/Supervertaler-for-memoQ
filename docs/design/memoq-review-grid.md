@@ -195,3 +195,15 @@ at 20 (scratch project) and at a real job of 1,000+ rows.
 3. Is the grid a third tab beside Prompt and Chat, or its own window that can sit
    on the second screen?
 4. Should the shortcut be fixed at Ctrl+Alt+Shift+P (simpler help), or recordable?
+   *Found 20 December:* neither is needed. memoQ names the active shortcut set in
+   `C:\ProgramData\MemoQ\Resources\Opt-KeyboardShortcuts2.xml` (a `ResourceRef`
+   with Guid and Name, here "Default - copy"), and the set itself is a plain XML
+   `.mqres` in the local resource folder (here
+   `C:\Users\mbeijer\SynologyDrive\Software\memoQ\Resources\Local\KeyboardShortcuts2\`),
+   where Michael's binding reads `<Id>PreTranslateAll</Id>`, KeyCode 80,
+   `Ctrl+Shift+Alt`. So the app reads whatever key the translator bound, and
+   when none is bound it shows how to bind one (suggesting Ctrl+Alt+Shift+P).
+   The installer should NOT write a shortcut set: the default set is read-only in
+   memoQ, so it would have to create or edit the translator's own copy and make it
+   active, which overrides their customisations and needs memoQ closed.
+   Recommendation; not yet decided by Michael.
