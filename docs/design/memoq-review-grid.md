@@ -450,7 +450,7 @@ Row 6 received the text, and rows 2, 3, 4 and 5 kept theirs. Lessons for the bui
 - Coordinates come from UI Automation in physical pixels; the clicking process must
   be DPI-aware (the ThinkPad runs at 250%).
 
-## Build plan (drafted 20 December, late; for Michael's go-ahead)
+## Build plan (approved by Michael, 20 December 2026)
 
 Each step ships on its own and is useful alone; later steps build on earlier ones.
 
