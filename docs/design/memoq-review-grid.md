@@ -414,3 +414,15 @@ Because ticks cannot be read through UI Automation, the check before OK can be a
 picture of the dialogue: the radio button's centre is blue when ticked. Pre-translate's
 scope still to be tried the same way; until then Send to memoQ presses OK in Change
 segment status only.
+
+**Whole-document send, tested end to end the same evening.** Change segment status
+with Active document set by click, Michael pressed OK: all rows Not started, text kept.
+A new text was staged for one row only; Pre-translate opened, Supervertaler clicked
+Active document, and the dialogue showed "TMs: 0, LiveDocs corpora: 0" and "MT
+requests: 1" (exactly the one staged row: a figure Supervertaler can read as a check
+before OK). Michael pressed OK. The staged row received its text; every other row,
+including Claude's earlier and Michael's own texts, kept its text.
+
+Open point: memoQ's progress/finished dialogue after these operations is meant to
+close by itself but did not that evening; Supervertaler would close it (found by name)
+or leave it for the translator. Its name and buttons still to be recorded.
