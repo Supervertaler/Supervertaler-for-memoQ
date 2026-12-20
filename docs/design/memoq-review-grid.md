@@ -495,3 +495,28 @@ TermLens and EverTM under the grid, driven by the grid's current row (or memoQ's
 cursor through the live link when the grid is not shown). Fits best after step 5,
 as step 7; whether the Trados panes can move into core to be shared is a question
 for that step.
+
+## From the REA session (memoQ Desktop API research), 20 December, late
+
+The sibling REA session finished its memoQ 12 research (evidence:
+`C:\Users\mbeijer\AppData\Local\Claude-Data\claude_pzs8sxrjxfjjc\side-session-notes\local_d0c425a8-4a0d-4278-8dc9-1f2bdc8852b8\memoq-desktop-api-rea-2026-12-20.md`).
+What changes here:
+
+- **The ribbon is reachable after all**, through Windows' COM UI Automation (the
+  .NET wrapper used in this note's tests sees it as an empty box). A Pre-translate
+  press without any shortcut is therefore possible: tab `rpPreparation`, first button
+  of group `rpgPreparationTranslations`, pressed on its own thread (the call does not
+  return while the dialogue is open). That would remove the setup step of binding
+  the Pre-translate shortcut; Change segment status still needs checking the same way.
+- **Language-independent control IDs**: `btnOk` in "Pre-translate and statistics";
+  `progressBarAll`, `rtbMain` and `bClose` in "Progress". Use these instead of
+  captions and screen clicks wherever COM UI Automation offers them; it would also
+  replace the click-and-picture checks if the radio buttons have IDs and states
+  there (to check).
+- **Scale measured**: 834 rows captured in about 1 second; 128 staged pairs served
+  181 rows in about 13 seconds; the dialogue can take 6 to 8 seconds to appear on a
+  big document (wait up to 15 s, retry once). Stage in batches of 100 to 200 pairs.
+- Confirms: no local API, nothing else can start Pre-translate or write segments.
+
+For step 2 of the build plan: prefer COM UI Automation with control IDs, falling back
+to shortcuts and position clicks only where IDs are missing.
