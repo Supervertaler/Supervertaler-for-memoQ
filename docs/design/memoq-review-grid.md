@@ -113,10 +113,19 @@ Still to settle before relying on it:
   - After sending, the grid must mark such rows *memoQ used a TM match instead*
     (found by comparing the live target with what was staged), and leave the choice
     to the translator.
-  - The Pre-translate dialogue's **Select TMs and LiveDocs corpora...** has
-    **Deselect all**; with no TM selected, Claude's text would land everywhere. Not
-    tested yet, nor whether memoQ remembers that choice per project (if it does,
-    Send to memoQ's preflight check should read it and say so).
+  - **With TMs deselected, Claude's text lands, even over a Pre-translated row**
+    (tested 20 December; Michael's usual practice). In the Pre-translate dialogue,
+    Select TMs and LiveDocs corpora..., Deselect all, OK. Row 2, still Pre-translated
+    from the 101% TM match and NOT reset, received the staged text (status bar
+    afterwards: MT 1, Pre 0). So a Pre-translated row needs no reset; MT and Edited
+    rows still do.
+  - memoQ keeps the TM choice per project in
+    `C:\Users\<you>\AppData\Roaming\MemoQ\Preferences-project.xml`
+    (`PreTransResourceFilter` / `TMFilter`, keyed by project guid; an explicit choice
+    lists `TMLanguageFilter` entries). After the deselection the scratch project's
+    entry has an empty `TMFilter`, but the dialogue showed "TMs: All" with an empty
+    filter earlier too, so whether empty means "none" or "all" is not settled. Check
+    by reopening Pre-translate before the preflight check relies on it.
 - ~~Whether Change segment status takes a keyboard shortcut~~ **It does** (checked
   20 December): "Change Segment Status..." under Translation document in Customize
   memoQ shortcuts. Michael bound **Ctrl+Alt+Shift+C**; it is saved in the active set as
