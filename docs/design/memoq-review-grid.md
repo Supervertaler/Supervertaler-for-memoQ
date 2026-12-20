@@ -406,5 +406,11 @@ selection, memoQ still preselected **Selection** (rows 2 and 3 stayed highlighte
 
 So the whole-document send must **set** the scope rather than trust it: UI Automation
 gives the "Active document" option's position, and Supervertaler clicks it before
-pressing OK (the same for Pre-translate's scope). Not yet tested; it is the next live
-check. Until then, Send to memoQ must not press OK in either dialogue.
+pressing OK (the same for Pre-translate's scope). **Tested the same evening:** with
+Selection preselected, a script found "Active document" by name, clicked its position
+(UI Automation's rectangle, DPI-aware process), and a picture of the dialogue showed
+Active document ticked, All rows in scope and Not started. Pressing nothing else.
+Because ticks cannot be read through UI Automation, the check before OK can be a
+picture of the dialogue: the radio button's centre is blue when ticked. Pre-translate's
+scope still to be tried the same way; until then Send to memoQ presses OK in Change
+segment status only.
