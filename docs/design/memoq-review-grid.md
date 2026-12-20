@@ -124,8 +124,12 @@ Still to settle before relying on it:
   translator presses OK). Scattered rows mean one run, and one OK, each, so this
   suits a moderate number of changed MT/Edited rows; for a whole document, the
   filter route (translator sets the filter, Supervertaler does the rest) remains.
-  Whether the dialogue remembers Selection and Not started between uses is not yet
-  checked.
+  The dialogue's options are saved in
+  `C:\Users\<you>\AppData\Roaming\MemoQ\Preferences-segmentstatus.xml`
+  (`ChangeSegmentStatusOptions`: `AllRowsInScope`, the five status filters, and
+  `NewTranslationState`, 0 = Not started), so the new status is remembered and the
+  preflight check can read it. The scope is not in that file; whether memoQ
+  preselects Selection when rows are selected is not yet checked.
 
 **Send to memoQ, as it now stands** (TMs deselected for Pre-translate once per
 project; both shortcuts bound once):
