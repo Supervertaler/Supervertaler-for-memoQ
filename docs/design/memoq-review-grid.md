@@ -140,6 +140,21 @@ Still to settle before relying on it:
   selected. A confirmed row the translator chose to change is reset on purpose and
   comes back as MT, to be confirmed again in memoQ.
 
+**Full rehearsal from outside memoQ, 20 December** (scripts, not product code):
+staged a new text for row 2 only; `go_to_segment` to row 2; a script brought memoQ to
+the front and sent Shift+Down once and Ctrl+Alt+Shift+C; Change segment status opened
+with rows 2 and 3 selected, scope Selection, Not started; Michael pressed OK (status
+bar: Not started 12). The script then sent Ctrl+Alt+Shift+P; **Pre-translate opened
+with scope Selection too**; Michael pressed OK. Row 2 received the new text; row 3,
+selected but with nothing staged, kept its text. Everything but the two OK presses
+was done from outside memoQ.
+
+Consequence for several runs: Pre-translate picks Selection while rows are selected,
+so a single Pre-translate after resetting several runs would cover only the last run.
+Either Pre-translate each run straight after its reset (two OKs per run), or clear the
+selection first and confirm Pre-translate then offers Active document (not yet
+checked).
+
 **Send to memoQ, as it now stands** (TMs deselected for Pre-translate once per
 project; both shortcuts bound once):
 
