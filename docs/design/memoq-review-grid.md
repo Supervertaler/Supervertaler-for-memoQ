@@ -23,6 +23,31 @@ is lost if it never reaches memoQ, and a full editor is large. Workbench's grid
 alone is about 11,000 lines of Python, and none of it can be reused in this C#
 program.
 
+**Direction after the live tests (decided by Michael, 20 December, late evening):
+the grid is where the translator works; memoQ is only for the last stage.** The
+tests below showed that changes to filled rows can reach memoQ too, so the grid is
+no longer limited to reviewing drafts. The translator translates and revises in
+Supervertaler's grid with Claude beside it; memoQ is used at the end to confirm
+(Confirm and Update, Ctrl+Shift+U, which also writes the TM), run QA and export.
+Consequences:
+
+- **Send to memoQ resets the whole document**, not ranges: Change segment status
+  with Active document, All rows, Not started, then Pre-translate with Active
+  document, Supervertaler pressing OK in both after its checks. Statuses in memoQ
+  do not matter until the last stage, and rows with nothing staged keep their text
+  (tested). No jumping, no selecting, no runs. Every send warns that it resets the
+  status of every row in the document (Supervertaler cannot see statuses, so it
+  cannot tell a reviewed document from a fresh one).
+- **Ranges are kept for later**, for translators who also confirm in memoQ as they
+  go or who work on documents others have reviewed. The mechanics are proven below.
+- **Edits made in memoQ must not be lost.** Before sending, any row whose memoQ
+  text changed since it was staged ("changed in memoQ") is taken into the grid, or
+  the send stops and asks; otherwise the whole-document send would put the older
+  text back.
+- Editor features in the grid (find and replace, filters, termbase hits, the
+  translator's own typing) weigh more than in a review grid, and so does scale: a
+  5,000-row document must stay smooth.
+
 ## What memoQ lets us do (checked 20 December 2026)
 
 **Reading: already built.** The live link (`src/Supervertaler.MemoQ.Preview`,
