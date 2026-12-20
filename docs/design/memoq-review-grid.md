@@ -124,8 +124,14 @@ Still to settle before relying on it:
     (`PreTransResourceFilter` / `TMFilter`, keyed by project guid; an explicit choice
     lists `TMLanguageFilter` entries). After the deselection the scratch project's
     entry has an empty `TMFilter`, but the dialogue showed "TMs: All" with an empty
-    filter earlier too, so whether empty means "none" or "all" is not settled. Check
-    by reopening Pre-translate before the preflight check relies on it.
+    filter earlier too, so whether empty means "none" or "all" is not settled.
+    **memoQ does remember the deselection:** reopening Pre-translate showed TEST-TM
+    still unticked, while TEST-TM stayed the project's working TM (so confirmed rows
+    still go into it and grid lookups still show its matches). Most likely an
+    entry's `TMFilter` lists the TMs Pre-translate uses, empty meaning none, and a
+    project with no entry uses all; another project with a TM chosen for
+    Pre-translate lists it explicitly. Confirm by ticking it again and reading the
+    file before the preflight check relies on it.
 - ~~Whether Change segment status takes a keyboard shortcut~~ **It does** (checked
   20 December): "Change Segment Status..." under Translation document in Customize
   memoQ shortcuts. Michael bound **Ctrl+Alt+Shift+C**; it is saved in the active set as
