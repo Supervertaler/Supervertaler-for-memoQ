@@ -394,3 +394,17 @@ at 20 (scratch project) and at a real job of 1,000+ rows.
    memoQ, so it would have to create or edit the translator's own copy and make it
    active, which overrides their customisations and needs memoQ closed.
    Recommendation; not yet decided by Michael.
+
+## Reading memoQ's dialogues (checked 20 December, late)
+
+UI Automation finds Change segment status and lists every option by name (Active
+document, Selection, Not started, OK, ...), but memoQ draws the controls itself, so
+whether an option is ticked cannot be read. The settings file stores the "What to
+change" and "New status" options but not the scope, and the scope is not reliably
+Active document: with the cursor moved by `go_to_segment` after an earlier Shift+Down
+selection, memoQ still preselected **Selection** (rows 2 and 3 stayed highlighted).
+
+So the whole-document send must **set** the scope rather than trust it: UI Automation
+gives the "Active document" option's position, and Supervertaler clicks it before
+pressing OK (the same for Pre-translate's scope). Not yet tested; it is the next live
+check. Until then, Send to memoQ must not press OK in either dialogue.
