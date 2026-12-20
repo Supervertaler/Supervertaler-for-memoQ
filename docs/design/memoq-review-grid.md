@@ -128,8 +128,10 @@ One button, **Send to memoQ**, enabled when at least one row is *waiting*:
 4. **Check that the "Pre-translate and statistics" dialogue opened.** If not, say
    so: the most likely cause is a shortcut not bound, or bound to another key.
 5. **Leave OK to the translator.** The dialogue shows the options and the scope;
-   pressing OK is their decision. (Pressing OK for them could come later, once the
-   first part is trusted.)
+   pressing OK is their decision. *Decided by Michael, 20 December 2026: always
+   leave OK to the translator for now.* Pressing OK for them may become an option
+   later, once translators know that the first run needs setting up (the shortcut,
+   and the options in that dialogue).
 6. **Watch the live link** and update each row's state as memoQ fills it. When
    Pre-translate is done, show a one-line summary: *12 landed, 1 not delivered (tags),
    0 waiting*.
@@ -186,8 +188,8 @@ at 20 (scratch project) and at a real job of 1,000+ rows.
 
 ## Open questions for Michael
 
-1. Should Send to memoQ ever press OK itself (a setting, off by default), or always
-   leave it to the translator?
+1. ~~Should Send to memoQ ever press OK itself?~~ Answered 20 December: no, always
+   leave it to the translator for now; maybe an option later (see step 5).
 2. Should editing a staged cell in the grid be allowed, or should corrections go
    back through Claude?
 3. Is the grid a third tab beside Prompt and Chat, or its own window that can sit
