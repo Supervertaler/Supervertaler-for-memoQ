@@ -155,6 +155,15 @@ Either Pre-translate each run straight after its reset (two OKs per run), or cle
 selection first and confirm Pre-translate then offers Active document (not yet
 checked).
 
+**Decided by Michael, 20 December: Supervertaler presses OK in Change segment
+status itself.** Making the translator confirm each reset is pointless, since the
+dialogue only resets rows Supervertaler selected and their text stays. Before
+pressing Enter it checks `Preferences-segmentstatus.xml` (New status Not started,
+All rows in scope) and that the dialogue that opened is Change segment status; if
+either is not so, it stops and leaves the dialogue to the translator. Scattered rows
+then cost the translator nothing until Pre-translate. (The Pre-translate OK stays
+with the translator, as decided earlier, unless Michael says otherwise.)
+
 **Send to memoQ, as it now stands** (TMs deselected for Pre-translate once per
 project; both shortcuts bound once):
 
