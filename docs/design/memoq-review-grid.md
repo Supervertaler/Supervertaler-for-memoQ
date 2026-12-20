@@ -103,8 +103,18 @@ Still to settle before relying on it:
   Change segment status's own filter lacks (Machine-translated, Pre-translated below
   100%, Rejected and more). Recommended first version: filter to unconfirmed rows
   (Not started, Edited, Pre-translated, Machine-translated), Select All, reset with
-  scope Selection; confirmed rows are never touched. Whether a filter can be applied
-  by shortcut is not yet checked.
+  scope Selection; confirmed rows are never touched.
+- **Advanced filters cannot be opened by shortcut** (checked 20 December against
+  memoQ 12's full shortcut cheat sheet, exported by Michael). Translation document
+  has Select All Segments (Ctrl+Shift+A), Change Segment Status, Clear Translations,
+  Create View and Views, and "Filter for Selected Text / Clear Text Filter"
+  (Ctrl+Shift+F, a text filter only), but no command for the Advanced filters
+  window. So the filter step is the translator's (the funnel button in the grid
+  toolbar), unless memoQ keeps the last filter so that one click and Enter repeat
+  it; not yet checked. Rows that actually need resetting are only those with
+  status **MT or Edited** that the grid changed: Not started rows are filled anyway
+  and Pre-translated rows are replaced without a reset when TMs are deselected.
+  Change segment status's own filter covers Edited but not MT.
 - **TM matches win** (tested 20 December). A new TM, TEST-TM, held "TM-tekst voor
   rij 2" for row 2's source; Claude's text was staged for the same row; the document
   was reset to Not started and Pre-translated with the default "Exact TM or corpus
