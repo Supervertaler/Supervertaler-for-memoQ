@@ -94,6 +94,17 @@ Still to settle before relying on it:
   still held it. Row 2, reset with its staged text already in it, also stayed the same.
   They are left as Not started, so the reset should still be limited to the rows that
   change, or every untouched row loses its status.
+- **Selection respects a filtered view** (tested 20 December). Advanced filters, Status
+  tab, Machine-translated only, showed just row 2; Edit > Select All Segments; Change
+  segment status then offered **Selection**, and setting it to Edited changed only
+  row 2 (status bar afterwards: Ed 1, MT 0, Not started 11; row 3, hidden by the
+  filter, kept Not started). So a filter plus Select All plus Selection scope resets
+  exactly the rows the filter shows. The Advanced filters Status tab has the statuses
+  Change segment status's own filter lacks (Machine-translated, Pre-translated below
+  100%, Rejected and more). Recommended first version: filter to unconfirmed rows
+  (Not started, Edited, Pre-translated, Machine-translated), Select All, reset with
+  scope Selection; confirmed rows are never touched. Whether a filter can be applied
+  by shortcut is not yet checked.
 - **TM matches.** With a TM attached, Pre-translate also offers TM matches to every
   Not started row, so a reset row could receive a TM match instead of the staged text.
   Not tested (the scratch project has no TM).
