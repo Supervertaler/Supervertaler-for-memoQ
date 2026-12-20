@@ -7,13 +7,20 @@
 # lines never matches a term across paragraphs. The duplicate check on add now
 # compares an old row stored with a line break the same way.
 #
+# In memoQ itself a Word soft return or tab arrives as an inline TAG, which
+# Segment.PlainText drops, gluing the words. TagBridge.ToTermText makes a
+# standalone or structural tag a space and skips formatting tags; the tag
+# section builds real memoQ segments and checks matches and offsets.
+#
 # Run through tools\run-harness.ps1. memoQ must be closed. Nothing of the
 # translator's is read or written: the terms are this test's own, and the
 # database is a temporary file deleted afterwards.
 #
 #   -ScaleOnly   only the speed section; it runs against a build without the fix
-#                too, for comparison.
+#                too, for comparison. Through run-harness.ps1 (which cannot pass a
+#                switch) set $env:SV_SCALE_ONLY = '1' instead.
 param([switch]$ScaleOnly)
+if ($env:SV_SCALE_ONLY -eq '1') { $ScaleOnly = [switch]$true }
 
 $ErrorActionPreference = 'Stop'
 $MemoQPath = $env:SV_MEMOQ_PATH
@@ -137,10 +144,104 @@ if (-not $ScaleOnly) {
     $cs = Hits ('The AC' + $LF + 'Motor runs')
     Check 'a case-sensitive term matches with its case across a break' ($cs.Count -eq 1 -and $cs[0].Text -ceq ('AC' + $LF + 'Motor'))
 
+    # =========================================================================
+    Write-Host '--- tags between words (how memoQ delivers a Word soft return or tab)'
+    # =========================================================================
+    # memoQ's Word filter turns Shift+Enter and a tab into an inline tag, and
+    # Segment.PlainText drops it, gluing the words. TagBridge.ToTermText gives
+    # one character per formatted position: a standalone or structural tag is a
+    # space, an opening or closing tag is skipped. Offsets are memoQ's own.
+    $common = [Reflection.Assembly]::LoadFrom((Join-Path $MemoQPath 'MemoQ.Addins.Common.dll'))
+    $ns = 'MemoQ.Addins.Common.DataStructures.'
+    $TagTypes = $common.GetType($ns + 'InlineTagTypes')
+    $AttrType = $common.GetType($ns + 'AttrValPair')
+    $InlineTagType = $common.GetType($ns + 'InlineTag')
+    $BuilderType = $common.GetType($ns + 'SegmentBuilder')
+    $ToTermText = $plugin.GetType('Supervertaler.MemoQ.Core.TagBridge').GetMethod('ToTermText', [Reflection.BindingFlags]'Public,Static')
+    if ($null -eq $ToTermText) { throw 'TagBridge.ToTermText not found' }
+
+    function Tag([string]$type, [string]$name) {
+        [Activator]::CreateInstance($InlineTagType, @([Enum]::Parse($TagTypes, $type), $name, [Array]::CreateInstance($AttrType, 0)))
+    }
+    # Parts: a string is text; @('Empty','tab') an inline tag; 'STRUCT' a structural tag.
+    function Seg($parts) {
+        $sb = [Activator]::CreateInstance($BuilderType)
+        foreach ($p in $parts) {
+            if ($p -is [array]) { $sb.AppendInlineTag((Tag $p[0] $p[1])) }
+            elseif ($p -ceq 'STRUCT') { $sb.AppendStructuralTag() }
+            else { $sb.AppendString([string]$p) }
+        }
+        return $sb.ToSegment()
+    }
+    function TagHits($segment) {
+        $text = [string]$ToTermText.Invoke($null, @($segment))
+        $out = @()
+        foreach ($m in (Find $text)) { $out += [pscustomobject]@{ Source = $m.Entry.Source; Start = $m.Start; Length = $m.Length } }
+        return ,$out
+    }
+    function One($hits, [string]$source) { return ,@($hits | Where-Object { $_.Source -eq $source }) }
+
+    Load @(
+        @('steering arrangement', 'stuurinrichting', $false),
+        @('hydrogenated vegetable oil', 'gehydrogeneerde plantaardige olie', $false),
+        @('steering', 'besturing', $false)
+    )
+
+    # The two cases measured live in memoQ 12.
+    $s = Seg @('The steering', @('Empty', 'bpt'), 'arrangement turns the front wheels.')
+    $h = One (TagHits $s) 'steering arrangement'
+    Check 'a soft-return tag between two words: the term matches' ($h.Count -eq 1)
+    if ($h.Count -eq 1) { Check '  the highlight runs from steering to arrangement, tag included' ($h[0].Start -eq 4 -and $h[0].Length -eq 20) "start=$($h[0].Start) length=$($h[0].Length)" }
+    Check '  memoQ''s own PlainText would have glued the words' ($s.PlainText -like '*steeringarrangement*')
+
+    $s = Seg @('Hydrogenated', @('Empty', 'tab'), 'vegetable oil is used.')
+    $h = One (TagHits $s) 'hydrogenated vegetable oil'
+    Check 'a tab tag between two words: the term matches' ($h.Count -eq 1 -and $h[0].Start -eq 0 -and $h[0].Length -eq 26) ("hits: " + (($h | ForEach-Object { "$($_.Start)+$($_.Length)" }) -join ' '))
+
+    $s = Seg @('The steering ', @('Empty', 'br'), 'arrangement.')
+    $h = One (TagHits $s) 'steering arrangement'
+    Check 'a space and a tag together count as one gap' ($h.Count -eq 1 -and $h[0].Start -eq 4 -and $h[0].Length -eq 21)
+
+    $s = Seg @('The steering', 'STRUCT', 'arrangement.')
+    $h = One (TagHits $s) 'steering arrangement'
+    Check 'a structural tag between two words counts as a gap' ($h.Count -eq 1 -and $h[0].Start -eq 4 -and $h[0].Length -eq 20)
+
+    # Formatting tags: bold on one word, bold inside a word, bold round the term.
+    $s = Seg @('The ', @('Open', 'b'), 'steering', @('Close', 'b'), ' arrangement.')
+    $h = One (TagHits $s) 'steering arrangement'
+    Check 'bold on one word of the term: it matches' ($h.Count -eq 1)
+    if ($h.Count -eq 1) { Check '  the highlight starts after the opening tag and ends on the last letter' ($h[0].Start -eq 5 -and $h[0].Length -eq 21) "start=$($h[0].Start) length=$($h[0].Length)" }
+
+    $s = Seg @('The steer', @('Open', 'b'), 'ing', @('Close', 'b'), ' arrangement.')
+    $h = One (TagHits $s) 'steering arrangement'
+    Check 'bold inside a word does not split it' ($h.Count -eq 1 -and $h[0].Start -eq 4 -and $h[0].Length -eq 22) ("hits: " + (($h | ForEach-Object { "$($_.Start)+$($_.Length)" }) -join ' '))
+
+    $s = Seg @(@('Open', 'b'), 'steering arrangement', @('Close', 'b'), '.')
+    $h = One (TagHits $s) 'steering arrangement'
+    Check 'a term wrapped in bold: the tags stay outside the highlight' ($h.Count -eq 1 -and $h[0].Start -eq 1 -and $h[0].Length -eq 20) ("hits: " + (($h | ForEach-Object { "$($_.Start)+$($_.Length)" }) -join ' '))
+
+    Write-Host '--- tags: what must not match'
+    $all = TagHits (Seg @('The arrangement', @('Empty', 'bpt'), 'steering.'))
+    Check 'words in another order across a tag do not match' ((One $all 'steering arrangement').Count -eq 0)
+    $all = TagHits (Seg @('The steering', @('Empty', 'tab'), 'arrangements.'))
+    Check 'a longer word after the tag does not match' ((One $all 'steering arrangement').Count -eq 0)
+    $all = TagHits (Seg @('Hydrogenated', @('Open', 'b'), @('Close', 'b'), 'vegetable oil.'))
+    Check 'formatting tags with no space between the words do not invent a gap' ((One $all 'hydrogenated vegetable oil').Count -eq 0)
+    $all = TagHits (Seg @('Oversteering', @('Empty', 'tab'), 'arrangement.'))
+    Check 'a tag does not make part of a word match' ((One $all 'steering arrangement').Count -eq 0 -and (One $all 'steering').Count -eq 0)
+
+    Write-Host '--- tags: the text the matcher gets'
+    $s = Seg @('The ', @('Open', 'b'), 'steer', @('Close', 'b'), 'ing', @('Empty', 'tab'), 'x', 'STRUCT', 'y.')
+    $t = [string]$ToTermText.Invoke($null, @($s))
+    Check 'one character per formatted position' ($t.Length -eq $s.Length) "text=$($t.Length) segment=$($s.Length)"
+    $plainSeg = Seg @('No tags here.')
+    Check 'a segment without tags is its plain text' (([string]$ToTermText.Invoke($null, @($plainSeg))) -ceq 'No tags here.')
+
     Write-Host '--- text with nothing to collapse'
+    Load @(,@('zelfrijdend voertuig', 'self-driving vehicle', $false))
     $plain = 'Een zelfrijdend voertuig.'
     $h = Hits $plain
-    Check 'plain text matches as before' ($h.Count -eq 1 -and $h[0].Start -eq 4 -and $h[0].Length -eq 20)
+    Check 'plain text matches as before' ($h.Count -eq 1 -and $h[0].Start -eq 4 -and $h[0].Length -eq 20) ("hits: " + (($h | ForEach-Object { "$($_.Source)@$($_.Start)+$($_.Length)" }) -join " | "))
     $edge = Hits ($LF + 'zelfrijdend' + $TAB + 'voertuig' + $LF)
     Check 'a break at the very start and end of the text' ($edge.Count -eq 1 -and $edge[0].Start -eq 1 -and $edge[0].Length -eq 20)
 

@@ -483,6 +483,14 @@ namespace Supervertaler.MemoQ.Core
         // ---- helpers ----------------------------------------------------------
 
         /// <summary>
+        /// Stands for a formatting tag (an opening or closing inline tag) in text
+        /// handed to <see cref="Find"/>: the matcher skips it as if it were not
+        /// there. U+FFFF is a noncharacter, so it never occurs in real text, and
+        /// no stored term contains it.
+        /// </summary>
+        internal const char TagMark = '\uFFFF';
+
+        /// <summary>
         /// <paramref name="text"/> as terms are matched against it: every run of
         /// whitespace - spaces, tabs, a soft return (LF, CR LF or CR) - written as
         /// one space. A run holding two or more line breaks is written as one line
@@ -495,6 +503,12 @@ namespace Supervertaler.MemoQ.Core
         /// the index of the character in <paramref name="text"/> it came from; a
         /// collapsed run maps to its first character. Null when nothing changed,
         /// which is the usual case and costs no allocation.</para>
+        ///
+        /// <para>A <see cref="TagMark"/> (a formatting tag, from
+        /// <see cref="TagBridge.ToTermText"/>) is dropped: "steer&lt;b&gt;ing" matches
+        /// "steering", and "&lt;b&gt;steering&lt;/b&gt; arrangement" matches
+        /// "steering arrangement". It is never mapped to, so a match starts and
+        /// ends on a real character.</para>
         ///
         /// <para>Folded space variants are already ordinary spaces by now
         /// (<see cref="ScriptChars.Fold"/>), so only <see cref="char.IsWhiteSpace"/>
@@ -512,6 +526,8 @@ namespace Supervertaler.MemoQ.Core
 
             for (var i = 0; i < text.Length; )
             {
+                if (text[i] == TagMark) { i++; continue; }
+
                 if (!char.IsWhiteSpace(text[i]))
                 {
                     built.Append(text[i]);
@@ -520,9 +536,11 @@ namespace Supervertaler.MemoQ.Core
                     continue;
                 }
 
+                // A run of whitespace, with any formatting tags inside it: the
+                // tags are skipped, so "steering <b> arrangement" is one space.
                 var runStart = i;
                 var breaks = 0;
-                while (i < text.Length && char.IsWhiteSpace(text[i]))
+                while (i < text.Length && (char.IsWhiteSpace(text[i]) || text[i] == TagMark))
                 {
                     if (text[i] == '\n') breaks++;
                     else if (text[i] == '\r')
@@ -541,7 +559,7 @@ namespace Supervertaler.MemoQ.Core
             return built.ToString();
         }
 
-        /// <summary>Whether <see cref="MatchText"/> would change anything: whitespace other than single ordinary spaces.</summary>
+        /// <summary>Whether <see cref="MatchText"/> would change anything: whitespace other than single ordinary spaces, or a <see cref="TagMark"/>.</summary>
         private static bool NeedsSpacing(string text)
         {
             for (var i = 0; i < text.Length; i++)
@@ -551,7 +569,7 @@ namespace Supervertaler.MemoQ.Core
                 {
                     if (i + 1 < text.Length && char.IsWhiteSpace(text[i + 1])) return true;
                 }
-                else if (char.IsWhiteSpace(c)) return true;
+                else if (c == TagMark || char.IsWhiteSpace(c)) return true;
             }
             return false;
         }

@@ -405,7 +405,10 @@ namespace Supervertaler.MemoQ.Core
             // Context is gathered once for the whole chunk. Terminology is the
             // union of every segment's matches; recalled pairs are keyed on the
             // chunk's text so the examples suit what is actually being translated.
-            var joined = string.Join(" ", chunk.Select(s => s.PlainText));
+            // TagBridge.ToTermText, not PlainText: memoQ turns a soft return or a
+            // tab in a Word file into a tag, and PlainText glues the words
+            // around it together, so the term between them was never sent.
+            var joined = string.Join(" ", chunk.Select(TagBridge.ToTermText));
 
             // Only termbases ticked AI reach the model: that tick is the
             // translator's decision about what leaves the machine, separate from

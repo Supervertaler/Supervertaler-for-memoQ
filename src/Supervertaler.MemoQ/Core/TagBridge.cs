@@ -34,6 +34,42 @@ namespace Supervertaler.MemoQ.Core
             return SegmentXMLConverter.ConvertSegment2Xml(segment, includeTags: true, includeFormatting: false);
         }
 
+        /// <summary>
+        /// The segment as <see cref="TermIndex"/> matches terms in it, one
+        /// character per position of memoQ's formatted text, so a match's
+        /// offsets ARE memoQ's positions and need no mapping.
+        ///
+        /// <para>memoQ's own <c>PlainText</c> drops every tag without a trace, so
+        /// "steering{1}arrangement" (a soft return or a tab in a Word file, which
+        /// memoQ turns into a tag) reads "steeringarrangement" and no term
+        /// matches. <c>PlainTextWithSpacesForTags</c> goes too far the other way:
+        /// it splits "steer&lt;b&gt;ing&lt;/b&gt;" into "steer ing". So: a standalone
+        /// tag or a structural tag stands for something between words and counts
+        /// as a space; an opening or closing tag is formatting, and becomes
+        /// <see cref="TermIndex.TagMark"/>, which the matcher skips as if it were
+        /// not there.</para>
+        /// </summary>
+        public static string ToTermText(Segment segment)
+        {
+            if (segment == null || segment.IsEmpty) return string.Empty;
+            if (segment.NumberOfTags == 0) return segment.PlainText ?? string.Empty;
+
+            var chars = new char[segment.Length];
+            for (var i = 0; i < chars.Length; i++)
+            {
+                var fc = segment[i];
+                if (fc.IsInlineTag)
+                    chars[i] = segment.GetInlineTagAtPos(i).TagType == InlineTagTypes.Empty ? ' ' : TermIndex.TagMark;
+                else if (fc.IsStructuralTag)
+                    chars[i] = ' ';
+                else if (fc.IsMarker)
+                    chars[i] = TermIndex.TagMark;
+                else
+                    chars[i] = fc.CharValue;
+            }
+            return new string(chars);
+        }
+
         /// <summary>Plain text with no tags at all — used for context segments, where tags are noise.</summary>
         public static string ToPlainText(Segment segment)
         {
