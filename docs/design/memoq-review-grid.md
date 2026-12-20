@@ -61,6 +61,17 @@ cursor to the staged row, memoQ asked the plugin for it, and the staged text bec
 the top hit in Translation results, but the row stayed empty, even though
 "insert MT automatically" (`AutoInsertMT` in `Preferences-lookup.xml`) is on.
 
+**Pre-translate never replaces a row that already has text** (proven live, same
+evening). Row 2 held a translation; a different one was staged for it and
+Pre-translate run on the active document with the default options. memoQ did not
+even ask the plugin for row 2 (`timesServed` 0), and the row kept its old text.
+The dialogue has no overwrite option: its tabs are Scope and lookup (Project,
+Active document, Open documents, From cursor, Selection), Confirm/lock (confirms
+or locks only by TM match rate, never MT), Versioning and Statistics. So the
+grid can **fill empty rows only**; a change to a row memoQ already has text in
+cannot be sent in bulk. That is the real line between this grid and a full CAT
+editor.
+
 **memoQ remembers the last Pre-translate options** in
 `C:\Users\<you>\AppData\Roaming\MemoQ\Preferences.xml` (`PreTransMT`,
 `PreTransLockPretranslated`, `PreTransSegmentsToConfirm`,
