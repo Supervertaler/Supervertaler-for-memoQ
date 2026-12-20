@@ -480,3 +480,18 @@ Scale: designed for 5,000-row documents; the send itself is two memoQ operations
 regardless of size, but steps 3 to 5 must be tested at that size, not at 12 rows.
 Risks: memoQ updates renaming dialogue titles or options (the send stops safely and
 says so); a user's own shortcut set lacking the bindings (setup page).
+
+## Later: an Assistant like Trados's (asked by Michael, 20 December)
+
+Michael asked how far a later build could add Supervertaler for Trados's Assistant,
+with its TermLens and EverTM panes, to the memoQ companion window. Checked that
+evening: the **data side is already shared** in Plugin Core (`core/src/TermEntry.cs`,
+the EverTM store and lookup in `core/supervault/`, e.g. `VaultLookup.cs`), and memoQ
+already uses it through its own termbase plugin
+(`src/Supervertaler.MemoQ.Terms/SupervertalerTBPlugin.cs`). The **panes themselves
+are Trados-only** (`src/Supervertaler.Trados/AiAssistantViewPart*.cs` and related),
+tied to Studio's editor events. So the work is the panes, not the lookups: show
+TermLens and EverTM under the grid, driven by the grid's current row (or memoQ's
+cursor through the live link when the grid is not shown). Fits best after step 5,
+as step 7; whether the Trados panes can move into core to be shared is a question
+for that step.
