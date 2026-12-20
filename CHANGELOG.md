@@ -15,6 +15,8 @@ any release tooling that buckets on these headings works for both.
 
 - **Prompt caching for Claude through an OpenAI-compatible gateway.** With the **OpenAI-compatible** provider and a Claude model on a gateway such as LiteLLM (any model name containing "claude"), the prompt is now marked for caching, as it already was for Anthropic, so the long part that repeats from request to request costs much less after the first. A gateway that refuses the marking is asked again without it, and is then not sent it again.
 
+- **Groundwork for Send to memoQ: no warnings for rows with nothing staged.** The coming **Send to memoQ** button in the Supervertaler for memoQ window will reset the open document and run Pre-translate, so that staged translations land in memoQ. Most rows of such a send have nothing staged on purpose, and each of them used to be reported as an error ("No staged translation"), so memoQ's Progress window stayed open with warnings. While a send is running, Supervertaler now gives those rows no result instead, memoQ leaves their text as it was, and the Progress window closes by itself. An ordinary Pre-translate in "Pre-translate via Claude Desktop (MCP)" mode still reports every row with nothing staged, and a send that ends early or never finishes stops counting after the time it asked for (at most 30 minutes).
+
 ### Changed
 
 - ★ **Newer AI models.** OpenAI: **GPT-6.3 Astra** and **GPT-6.2 Sol**, now the recommended OpenAI model, replace GPT-6 Astra and GPT-6.1 Sol in the list; a model you chose earlier still works. Google: **Gemini 4 Carbon** replaces Gemini 4 Argon. The price shown for Gemini 3.8 Flash now says it rises on 1 January 2027.

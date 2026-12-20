@@ -305,6 +305,8 @@ namespace Supervertaler.MemoQ.Core
                 case "GET /v1/staged": HandleStagedList(ctx); return;
                 case "GET /v1/staged/verify": HandleStagedVerify(ctx); return;
                 case "POST /v1/staged/clear": HandleStagedClear(ctx); return;
+                case "POST /v1/send/begin": HandleSendBegin(ctx); return;
+                case "POST /v1/send/end": HandleSendEnd(ctx); return;
                 case "GET /v1/prompts": HandlePromptList(ctx); return;
                 case "GET /v1/prompt": HandlePromptGet(ctx); return;
                 case "POST /v1/prompt": HandlePromptSave(ctx); return;
@@ -1141,6 +1143,30 @@ namespace Supervertaler.MemoQ.Core
         {
             var n = StagedTranslations.Clear();
             TryWrite(ctx, 200, Json(new OkBody { Ok = true, Message = n + " staged translation(s) cleared." }));
+        }
+
+        /// <summary>
+        /// Opens a Send to memoQ's window (<see cref="SendInProgress"/>), for
+        /// <c>?seconds=</c> (default 600, at most 1800). The companion window
+        /// calls this before it resets the document and Pre-translates it, and
+        /// <c>/v1/send/end</c> with the token afterwards, on every path,
+        /// failures included. Not an assistant tool.
+        /// </summary>
+        private void HandleSendBegin(HttpListenerContext ctx)
+        {
+            var seconds = ParseInt(Query(ctx)["seconds"], 600);
+            var token = SendInProgress.Begin(TimeSpan.FromSeconds(seconds));
+            TryWrite(ctx, 200, Json(new SendBody { Ok = true, Token = token }));
+        }
+
+        /// <summary>
+        /// Closes the window <c>?token=</c> opened. <c>ended</c> is false when
+        /// it had already lapsed or a newer send replaced it.
+        /// </summary>
+        private void HandleSendEnd(HttpListenerContext ctx)
+        {
+            var ended = SendInProgress.End(Query(ctx)["token"]);
+            TryWrite(ctx, 200, Json(new SendBody { Ok = true, Ended = ended }));
         }
 
         private void HandlePromptList(HttpListenerContext ctx)
@@ -2766,6 +2792,14 @@ namespace Supervertaler.MemoQ.Core
         {
             [DataMember(Name = "ok")] public bool Ok { get; set; }
             [DataMember(Name = "message", EmitDefaultValue = false)] public string Message { get; set; }
+        }
+
+        [DataContract]
+        internal class SendBody
+        {
+            [DataMember(Name = "ok")] public bool Ok { get; set; }
+            [DataMember(Name = "token", EmitDefaultValue = false)] public string Token { get; set; }
+            [DataMember(Name = "ended")] public bool Ended { get; set; }
         }
 
         [DataContract]

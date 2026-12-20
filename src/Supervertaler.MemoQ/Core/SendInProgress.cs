@@ -1,0 +1,89 @@
+using System;
+using System.Diagnostics;
+
+namespace Supervertaler.MemoQ.Core
+{
+    /// <summary>
+    /// Whether a "Send to memoQ" is running: the companion window's
+    /// whole-document reset and Pre-translate (docs/design/memoq-review-grid.md,
+    /// build step 1). While one is, bridge mode gives a row with nothing staged
+    /// no result at all instead of the "No staged translation" error, so memoQ's
+    /// Progress window ends without warnings and closes by itself. Most rows of
+    /// a whole-document send have nothing staged on purpose; the send checks
+    /// afterwards which rows landed.
+    ///
+    /// <para>The companion window opens the window over the bridge
+    /// (<c>POST /v1/send/begin</c>) and closes it (<c>POST /v1/send/end</c>).
+    /// It is a window in time, not a switch: it lapses by itself, so a send
+    /// that is cancelled, times out or whose companion crashes never leaves an
+    /// ordinary Pre-translate silently without its error for longer than the
+    /// window it asked for. memoQ closing ends it with the process; nothing is
+    /// written to disk.</para>
+    ///
+    /// <para>One send at a time, matching memoQ, whose Pre-translate is modal.
+    /// A new begin replaces the current window, and an end closes only the
+    /// window it names, so a late end from an earlier send cannot close a newer
+    /// one.</para>
+    /// </summary>
+    internal static class SendInProgress
+    {
+        /// <summary>The longest window a send may ask for.</summary>
+        internal static readonly TimeSpan Longest = TimeSpan.FromMinutes(30);
+
+        private static readonly object Gate = new object();
+        private static string _token;
+        private static long _until; // Stopwatch timestamp; immune to clock changes
+
+        /// <summary>
+        /// Opens a window of <paramref name="length"/> (cut to between one second
+        /// and <see cref="Longest"/>) and returns its token, which
+        /// <see cref="End"/> needs.
+        /// </summary>
+        public static string Begin(TimeSpan length)
+        {
+            if (length < TimeSpan.FromSeconds(1)) length = TimeSpan.FromSeconds(1);
+            if (length > Longest) length = Longest;
+
+            var token = Guid.NewGuid().ToString("N");
+            lock (Gate)
+            {
+                _token = token;
+                _until = Stopwatch.GetTimestamp() + (long)(length.TotalSeconds * Stopwatch.Frequency);
+            }
+            PluginLog.Write($"send to memoQ: started, unstaged rows get no result for at most {length.TotalSeconds:0} s");
+            return token;
+        }
+
+        /// <summary>
+        /// Closes the window <paramref name="token"/> opened. False when that
+        /// window is no longer the current one (it lapsed, or a newer send
+        /// replaced it); then nothing changes.
+        /// </summary>
+        public static bool End(string token)
+        {
+            lock (Gate)
+            {
+                if (string.IsNullOrEmpty(token) || !string.Equals(token, _token, StringComparison.Ordinal)) return false;
+                _token = null;
+            }
+            PluginLog.Write("send to memoQ: ended");
+            return true;
+        }
+
+        /// <summary>Whether a send's window is open now.</summary>
+        public static bool Active
+        {
+            get
+            {
+                lock (Gate)
+                {
+                    if (_token == null) return false;
+                    if (Stopwatch.GetTimestamp() < _until) return true;
+                    _token = null; // lapsed: said once, then forgotten
+                }
+                PluginLog.Write("send to memoQ: the window lapsed without an end; unstaged rows report the error again");
+                return false;
+            }
+        }
+    }
+}
