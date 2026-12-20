@@ -74,8 +74,9 @@ rows on screen, so the live link stays the source; this is not used in the desig
 
 ### 1. The grid
 
-A new view in the Supervertaler for memoQ window (`src/Supervertaler.PromptEditor`),
-beside Prompt and Chat:
+A new view in the Supervertaler for memoQ window (`src/Supervertaler.PromptEditor`):
+the middle column switches between **Prompt** and **Grid**, the chat stays on the
+right, and **Pop out** detaches the grid into its own window, as the chat's does:
 
 | # | Source | In memoQ now | Staged (editable) | State |
 |---|---|---|---|---|
@@ -192,8 +193,11 @@ at 20 (scratch project) and at a real job of 1,000+ rows.
    leave it to the translator for now; maybe an option later (see step 5).
 2. Should editing a staged cell in the grid be allowed, or should corrections go
    back through Claude?
-3. Is the grid a third tab beside Prompt and Chat, or its own window that can sit
-   on the second screen?
+3. ~~Where does the grid live?~~ Decided by Michael, 20 December: in the **middle
+   column** of the Supervertaler for memoQ window (where the prompt editor is now),
+   with a switch at the top between **Prompt** and **Grid**, and a **Pop out**
+   button like the chat's, so it can be detached to another screen. The chat stays
+   in the right-hand column beside it.
 4. Should the shortcut be fixed at Ctrl+Alt+Shift+P (simpler help), or recordable?
    *Found 20 December:* neither is needed. memoQ names the active shortcut set in
    `C:\ProgramData\MemoQ\Resources\Opt-KeyboardShortcuts2.xml` (a `ResourceRef`
