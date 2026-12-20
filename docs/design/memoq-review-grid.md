@@ -93,9 +93,11 @@ Still to settle before relying on it:
 - **TM matches.** With a TM attached, Pre-translate also offers TM matches to every
   Not started row, so a reset row could receive a TM match instead of the staged text.
   Not tested (the scratch project has no TM).
-- **Whether Change segment status takes a keyboard shortcut**, like Pre-translate.
-  Its command exists in memoQ (`ChangeSegmentStatus`, `ChangeSegmentStatusForm`); not
-  yet checked in Options > Keyboard shortcuts.
+- ~~Whether Change segment status takes a keyboard shortcut~~ **It does** (checked
+  20 December): "Change Segment Status..." under Translation document in Customize
+  memoQ shortcuts. Michael bound **Ctrl+Alt+Shift+C**; it is saved in the active set as
+  `<Id>ChangeSegmentStatus</Id>`, KeyCode 67, `Ctrl+Shift+Alt`, so the app can read it
+  just as it reads `PreTranslateAll`. Send to memoQ can therefore open both dialogues.
 - **Per row, Ctrl+A then Delete** (Michael) empties a row; whether Pre-translate then
   counts it as empty or as Edited is untested.
 
