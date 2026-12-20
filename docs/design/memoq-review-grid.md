@@ -128,8 +128,17 @@ Still to settle before relying on it:
   `C:\Users\<you>\AppData\Roaming\MemoQ\Preferences-segmentstatus.xml`
   (`ChangeSegmentStatusOptions`: `AllRowsInScope`, the five status filters, and
   `NewTranslationState`, 0 = Not started), so the new status is remembered and the
-  preflight check can read it. The scope is not in that file; whether memoQ
-  preselects Selection when rows are selected is not yet checked.
+  preflight check can read it. The scope is not in that file, but **memoQ
+  preselects Selection when rows are selected** (checked by Michael: two rows
+  selected with Shift+Down, Ctrl+Alt+Shift+C opened on Selection and Not started).
+  So the translator only presses OK.
+- **The grid does not know a row's status.** The live link carries text only, and
+  memoQ reports a row's status to the plugin only when it asks about that row. So
+  the grid cannot pick "MT or Edited" rows. It does not need to: it resets every
+  row whose text it is changing (filled rows only), and runs are made only of
+  consecutive changed rows, so an unchanged row, confirmed or not, is never
+  selected. A confirmed row the translator chose to change is reset on purpose and
+  comes back as MT, to be confirmed again in memoQ.
 
 **Send to memoQ, as it now stands** (TMs deselected for Pre-translate once per
 project; both shortcuts bound once):
