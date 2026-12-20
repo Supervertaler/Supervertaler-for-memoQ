@@ -449,3 +449,34 @@ Row 6 received the text, and rows 2, 3, 4 and 5 kept theirs. Lessons for the bui
   disabled while it is open). Send to memoQ closes it first, by name.
 - Coordinates come from UI Automation in physical pixels; the clicking process must
   be DPI-aware (the ThinkPad runs at 250%).
+
+## Build plan (drafted 20 December, late; for Michael's go-ahead)
+
+Each step ships on its own and is useful alone; later steps build on earlier ones.
+
+1. **Plugin: quiet unstaged rows during a send.** The MT plugin returns no result,
+   without an MTException, for rows the grid did not stage while a Send to memoQ is
+   running (a flag the companion window sets over the existing bridge); ordinary
+   Pre-translate keeps the error. Small; lets the Progress window close by itself.
+2. **Send to memoQ, as a button in the companion window**, before any grid exists:
+   reads the active shortcut set (both bindings present?), checks the settings files
+   (MT on, no confirm/lock, Supervertaler the MT plugin, no TM selected for
+   Pre-translate), closes a leftover Progress window, then reset and Pre-translate
+   with Active document clicked, a picture check of the ticks, "MT requests" read,
+   OK pressed, Progress closed. Any check failing stops with a plain message and
+   leaves the dialogue to the translator. A first-run setup page explains the two
+   shortcuts and the TM deselection. Useful at once with today's staging.
+3. **Verification after a send:** every staged row compared with the live link;
+   rows that did not land listed with the reason (TM match, tags, locked).
+4. **The grid, read-only:** middle column, Prompt/Grid switch, Pop out; memoQ's live
+   rows with staged text beside them; virtualised for 5,000 rows; clicking a row
+   moves memoQ there.
+5. **Editable cells:** edits restage the row and are recorded for Claude; "changed
+   in memoQ" taken into the grid before a send.
+6. **Editor features**, in order of use: find and replace, filters, termbase hits,
+   QA marks. Ranges (sending only changed runs) last, if ever.
+
+Scale: designed for 5,000-row documents; the send itself is two memoQ operations
+regardless of size, but steps 3 to 5 must be tested at that size, not at 12 rows.
+Risks: memoQ updates renaming dialogue titles or options (the send stops safely and
+says so); a user's own shortcut set lacking the bindings (setup page).
