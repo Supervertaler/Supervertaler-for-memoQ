@@ -434,3 +434,18 @@ turns every send into warnings. To change when building: during a Send to memoQ 
 plugin returns no result quietly for rows the grid did not stage (the grid's own
 check afterwards reports rows that did not land), and keeps the error for ordinary
 Pre-translate use. Supervertaler can also close the "Progress" window by name.
+
+**One-click send, nobody pressing anything, tested the same evening.** A new text
+staged for row 6; then, all by script: Ctrl+Alt+Shift+C, click Active document, click
+OK; Ctrl+Alt+Shift+P, click Active document, click OK; close the "Progress" window.
+Row 6 received the text, and rows 2, 3, 4 and 5 kept theirs. Lessons for the build:
+
+- **Click a dialogue only once it is in front.** A first attempt clicked where the
+  Progress window was, but that window was behind another program, so the click
+  landed in the other program. Shortcuts are sent only after memoQ is confirmed in
+  front, and the dialogues they open are in front; a window left over from earlier
+  is closed with a close message (WM_CLOSE), not a click.
+- **A leftover Progress window blocks the next send** (memoQ's main window is
+  disabled while it is open). Send to memoQ closes it first, by name.
+- Coordinates come from UI Automation in physical pixels; the clicking process must
+  be DPI-aware (the ThinkPad runs at 250%).
