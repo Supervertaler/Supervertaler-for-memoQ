@@ -423,6 +423,14 @@ requests: 1" (exactly the one staged row: a figure Supervertaler can read as a c
 before OK). Michael pressed OK. The staged row received its text; every other row,
 including Claude's earlier and Michael's own texts, kept its text.
 
-Open point: memoQ's progress/finished dialogue after these operations is meant to
-close by itself but did not that evening; Supervertaler would close it (found by name)
-or leave it for the translator. Its name and buttons still to be recorded.
+**Why the Progress window stays open.** After Pre-translate memoQ shows a window
+titled "Progress" with a "Close on finish" box (ticked) and a Close button. It stayed
+open because the run ended "with some warnings": memoQ's log
+(`C:\Users\mbeijer\AppData\Roaming\MemoQ\Log\MemoQLite.log`) shows the plugin
+throwing "No staged translation for this segment..." (an MTException) for every row
+with nothing staged. In bridge mode that is deliberate, to make a forgotten row
+visible; in a whole-document send most rows have nothing staged on purpose, so it
+turns every send into warnings. To change when building: during a Send to memoQ the
+plugin returns no result quietly for rows the grid did not stage (the grid's own
+check afterwards reports rows that did not land), and keeps the error for ordinary
+Pre-translate use. Supervertaler can also close the "Progress" window by name.
