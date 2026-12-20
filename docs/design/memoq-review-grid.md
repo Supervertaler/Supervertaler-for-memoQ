@@ -1,6 +1,7 @@
 # A review grid and "Send to memoQ"
 
-Design note, 20 December 2026. **Not approved yet.** It comes from a design
+Design note, 20 December 2026. **Michael answered all four open questions the same
+evening (see the end); not yet approved for building.** It comes from a design
 conversation with Michael the same evening, and every fact below was checked that
 day: in this repository, with REA in memoQ 12.7.22's own files, and live in memoQ 12
 on a scratch project. Nothing is built.
@@ -191,8 +192,9 @@ at 20 (scratch project) and at a real job of 1,000+ rows.
 
 1. ~~Should Send to memoQ ever press OK itself?~~ Answered 20 December: no, always
    leave it to the translator for now; maybe an option later (see step 5).
-2. Should editing a staged cell in the grid be allowed, or should corrections go
-   back through Claude?
+2. ~~Can the translator edit staged cells?~~ Decided by Michael, 20 December: yes,
+   **editable**. Each edit restages the row and is recorded, so Claude can see what
+   the translator changed (see "What Claude gains").
 3. ~~Where does the grid live?~~ Decided by Michael, 20 December: in the **middle
    column** of the Supervertaler for memoQ window (where the prompt editor is now),
    with a switch at the top between **Prompt** and **Grid**, and a **Pop out**
