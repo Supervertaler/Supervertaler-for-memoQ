@@ -105,9 +105,18 @@ Still to settle before relying on it:
   (Not started, Edited, Pre-translated, Machine-translated), Select All, reset with
   scope Selection; confirmed rows are never touched. Whether a filter can be applied
   by shortcut is not yet checked.
-- **TM matches.** With a TM attached, Pre-translate also offers TM matches to every
-  Not started row, so a reset row could receive a TM match instead of the staged text.
-  Not tested (the scratch project has no TM).
+- **TM matches win** (tested 20 December). A new TM, TEST-TM, held "TM-tekst voor
+  rij 2" for row 2's source; Claude's text was staged for the same row; the document
+  was reset to Not started and Pre-translated with the default "Exact TM or corpus
+  match". Row 2 got the TM text (101%, status Pre-translated), not Claude's. As the
+  dialogue says, MT is used only "if there is no TM or corpus match". So:
+  - After sending, the grid must mark such rows *memoQ used a TM match instead*
+    (found by comparing the live target with what was staged), and leave the choice
+    to the translator.
+  - The Pre-translate dialogue's **Select TMs and LiveDocs corpora...** has
+    **Deselect all**; with no TM selected, Claude's text would land everywhere. Not
+    tested yet, nor whether memoQ remembers that choice per project (if it does,
+    Send to memoQ's preflight check should read it and say so).
 - ~~Whether Change segment status takes a keyboard shortcut~~ **It does** (checked
   20 December): "Change Segment Status..." under Translation document in Customize
   memoQ shortcuts. Michael bound **Ctrl+Alt+Shift+C**; it is saved in the active set as
