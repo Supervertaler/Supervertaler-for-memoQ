@@ -114,7 +114,28 @@ Still to settle before relying on it:
   it; not yet checked. Rows that actually need resetting are only those with
   status **MT or Edited** that the grid changed: Not started rows are filled anyway
   and Pre-translated rows are replaced without a reset when TMs are deselected.
-  Change segment status's own filter covers Edited but not MT.
+  Change segment status's own filter covers Edited but not MT. memoQ does not keep
+  an Advanced filter once the view is switched back to All rows (checked).
+- **No filter needed: Shift+Down selects rows** (checked by Michael, 20 December).
+  With the cursor in a row's target, Shift+Down extends the selection to the next
+  row, and Change segment status then offers **Selection**. So Supervertaler can
+  select exactly the changed rows itself: `go_to_segment` to the first row of a run,
+  Shift+Down once per further row, Ctrl+Alt+Shift+C (Selection, Not started; the
+  translator presses OK). Scattered rows mean one run, and one OK, each, so this
+  suits a moderate number of changed MT/Edited rows; for a whole document, the
+  filter route (translator sets the filter, Supervertaler does the rest) remains.
+  Whether the dialogue remembers Selection and Not started between uses is not yet
+  checked.
+
+**Send to memoQ, as it now stands** (TMs deselected for Pre-translate once per
+project; both shortcuts bound once):
+
+1. For each run of rows the grid changed whose memoQ status is MT or Edited: jump to
+   the first row, Shift+Down to the last, Ctrl+Alt+Shift+C, translator presses OK.
+2. Ctrl+Alt+Shift+P once, translator presses OK. Empty, Not started and
+   Pre-translated rows need no step 1.
+3. The grid checks every row through the live link and marks anything that did not
+   land.
 - **TM matches win** (tested 20 December). A new TM, TEST-TM, held "TM-tekst voor
   rij 2" for row 2's source; Claude's text was staged for the same row; the document
   was reset to Not started and Pre-translated with the default "Exact TM or corpus
