@@ -88,8 +88,12 @@ Still to settle before relying on it:
   with "All rows" or Selection. Resetting only the rows the grid changed needs either
   Selection (selecting those rows by keystrokes) or a per-row reset after
   `go_to_segment`.
-- **What happens to reset rows with nothing staged.** In bridge mode the plugin sends
-  nothing for them, so they should keep their text, but now as Not started. Not tested.
+- ~~What happens to reset rows with nothing staged~~ **They keep their text** (tested
+  20 December, bridge mode on): row 3 held the translator's own text with nothing
+  staged, the whole document was reset to Not started, and after Pre-translate row 3
+  still held it. Row 2, reset with its staged text already in it, also stayed the same.
+  They are left as Not started, so the reset should still be limited to the rows that
+  change, or every untouched row loses its status.
 - **TM matches.** With a TM attached, Pre-translate also offers TM matches to every
   Not started row, so a reset row could receive a TM match instead of the staged text.
   Not tested (the scratch project has no TM).
