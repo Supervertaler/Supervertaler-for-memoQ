@@ -104,6 +104,39 @@ namespace Supervertaler.PromptEditor
             return Deserialize<ProjectInfo>(json);
         }
 
+        /// <summary>
+        /// Tells the plugin a Send to memoQ is starting (step 1 of the review
+        /// grid): until <see cref="EndSend"/>, or <paramref name="seconds"/>,
+        /// rows with nothing staged get no result instead of an error. Returns
+        /// the token EndSend needs. Called from Send to memoQ's own thread.
+        /// </summary>
+        public string BeginSend(int seconds)
+        {
+            var response = _http.PostAsync(_base + "/v1/send/begin?seconds=" + seconds, new StringContent(""))
+                .GetAwaiter().GetResult();
+            var json = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            if (!response.IsSuccessStatusCode)
+                throw new InvalidOperationException(Deserialize<ErrorBody>(json)?.Error ?? ("HTTP " + (int)response.StatusCode));
+            var token = Deserialize<SendBody>(json)?.Token;
+            if (string.IsNullOrEmpty(token))
+                throw new InvalidOperationException("The memoQ plugin did not answer the start of the send. "
+                                                    + "Is it a version before Send to memoQ? Update Supervertaler for memoQ.");
+            return token;
+        }
+
+        public void EndSend(string token)
+        {
+            _http.PostAsync(_base + "/v1/send/end?token=" + Uri.EscapeDataString(token ?? ""), new StringContent(""))
+                .GetAwaiter().GetResult().Dispose();
+        }
+
+        [DataContract]
+        internal class SendBody
+        {
+            [DataMember(Name = "token")] public string Token { get; set; }
+            [DataMember(Name = "ended")] public bool Ended { get; set; }
+        }
+
         public async Task<AutoPromptResult> DraftAsync(AutoPromptRequest request)
         {
             var body = new StringContent(Serialize(request), Encoding.UTF8, "application/json");
@@ -152,6 +185,8 @@ namespace Supervertaler.PromptEditor
             [DataMember(Name = "note")] public string Note { get; set; }
             /// <summary>Where memoQ's plugin takes memory banks and prompts from this session.</summary>
             [DataMember(Name = "contentRoot")] public string ContentRoot { get; set; }
+            /// <summary>Translations staged and waiting for memoQ to ask for them.</summary>
+            [DataMember(Name = "stagedTranslations")] public int StagedTranslations { get; set; }
         }
 
         /// <summary>A document the preview tool has reported - present whether or not MT plugins are enabled for the project.</summary>

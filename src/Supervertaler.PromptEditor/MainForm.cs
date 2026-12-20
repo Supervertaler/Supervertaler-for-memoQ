@@ -279,6 +279,12 @@ namespace Supervertaler.PromptEditor
             {
                 ToolTipText = "AutoPrompt: have the AI write a prompt tailored to the document open in memoQ"
             });
+            _sendItem = new ToolStripMenuItem("Send staged translations to &memoQ…", null, async (s, e) => await SendToMemoQAsync())
+            {
+                ToolTipText = "Puts the staged translations into the document open in memoQ: resets every row's status "
+                            + "to Not started and runs memoQ's Pre-translate for you"
+            };
+            memoqMenu.DropDownItems.Add(_sendItem);
             memoqMenu.DropDownItems.Add(new ToolStripMenuItem("&Remove MT marks from an exported file…", null, async (s, e) => await RemoveMtMarksAsync())
             {
                 ToolTipText = "Clean a memoQ XLIFF you exported, so that its rows no longer say they came from machine translation"
@@ -779,6 +785,8 @@ namespace Supervertaler.PromptEditor
             FormClosing += (s, e) =>
             {
                 if (!ConfirmDiscard()) { e.Cancel = true; return; }
+                // A send under way stops at its next step; memoQ is left as it is.
+                _sending?.Cancel();
                 SaveWindowGeometry();
                 PutChatBack(closeWindow: true);
             };
