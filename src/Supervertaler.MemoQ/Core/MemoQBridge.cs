@@ -1513,7 +1513,9 @@ namespace Supervertaler.MemoQ.Core
             var terms = new List<global::Supervertaler.Core.Models.TermEntry>();
             if (req.IncludeTerms)
             {
-                var matches = TermIndex.FindForModel(TermbaseSelection.CurrentProject, string.Join("\n", doc.Plain))
+                // A blank line between paragraphs: the matcher treats one line
+                // break as a space, so a single one would let a term span two.
+                var matches = TermIndex.FindForModel(TermbaseSelection.CurrentProject, string.Join("\n\n", doc.Plain))
                               ?? (IReadOnlyList<TermIndex.Match>)new TermIndex.Match[0];
                 terms = matches
                     .GroupBy(m => m.Entry.Source + "\t" + m.Entry.Target, StringComparer.OrdinalIgnoreCase)
