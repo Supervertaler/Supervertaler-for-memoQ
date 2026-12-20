@@ -67,10 +67,37 @@ Pre-translate run on the active document with the default options. memoQ did not
 even ask the plugin for row 2 (`timesServed` 0), and the row kept its old text.
 The dialogue has no overwrite option: its tabs are Scope and lookup (Project,
 Active document, Open documents, From cursor, Selection), Confirm/lock (confirms
-or locks only by TM match rate, never MT), Versioning and Statistics. So the
-grid can **fill empty rows only**; a change to a row memoQ already has text in
-cannot be sent in bulk. That is the real line between this grid and a full CAT
-editor.
+or locks only by TM match rate, never MT), Versioning and Statistics. On its own,
+then, Pre-translate fills empty rows only.
+
+**But a row reset to Not started IS replaced** (proven live, same evening, Michael's
+idea). memoQ's **Change segment status** (Preparation ribbon; scope Project / Active
+document / Open documents / From cursor / Selection; "All rows in scope" or only rows
+with chosen statuses; new status Not started / Pre-translated / Edited) set row 2 from
+MT to Not started **and kept its text** (status bar: Not started 12, MT 0). memoQ
+fetched the newly staged text at once (it became hit 1 in Translation results). The
+next Pre-translate replaced the row's old text with the staged one, status MT again.
+So **changes to filled rows can reach memoQ in bulk**: reset their status, then
+Pre-translate. This moves the grid much closer to a full editor.
+
+Still to settle before relying on it:
+
+- **Which rows get reset.** "All rows in scope" would also strip confirmed rows of
+  their confirmation. The status filter lists Translator/Reviewer 1/Reviewer 2
+  confirmed, Pre-translated and Edited, but **not MT**, so MT rows can only be reached
+  with "All rows" or Selection. Resetting only the rows the grid changed needs either
+  Selection (selecting those rows by keystrokes) or a per-row reset after
+  `go_to_segment`.
+- **What happens to reset rows with nothing staged.** In bridge mode the plugin sends
+  nothing for them, so they should keep their text, but now as Not started. Not tested.
+- **TM matches.** With a TM attached, Pre-translate also offers TM matches to every
+  Not started row, so a reset row could receive a TM match instead of the staged text.
+  Not tested (the scratch project has no TM).
+- **Whether Change segment status takes a keyboard shortcut**, like Pre-translate.
+  Its command exists in memoQ (`ChangeSegmentStatus`, `ChangeSegmentStatusForm`); not
+  yet checked in Options > Keyboard shortcuts.
+- **Per row, Ctrl+A then Delete** (Michael) empties a row; whether Pre-translate then
+  counts it as empty or as Edited is untested.
 
 **memoQ remembers the last Pre-translate options** in
 `C:\Users\<you>\AppData\Roaming\MemoQ\Preferences.xml` (`PreTransMT`,
