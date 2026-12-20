@@ -1,0 +1,195 @@
+# A review grid and "Send to memoQ"
+
+Design note, 20 December 2026. **Not approved yet.** It comes from a design
+conversation with Michael the same evening, and every fact below was checked that
+day: in this repository, with REA in memoQ 12.7.22's own files, and live in memoQ 12
+on a scratch project. Nothing is built.
+
+## The idea, and what it became
+
+Michael's idea: give Supervertaler for memoQ its own CAT grid, tied to whatever
+document is open in memoQ. Claude Desktop (or ChatGPT) reads and writes that grid,
+the way Supervertaler for Trados lets it read and write Studio's grid. One click
+then sends everything into memoQ.
+
+What it became: a **review grid**, not a second editor. The grid shows memoQ's live
+rows with Claude's staged translations beside them. The translator reads and
+corrects Claude's work there, sends it to memoQ with one click plus OK, and
+confirms rows **in memoQ**, which stays the only place a row is finished.
+
+Why not a full second editor: two editable grids drift apart, work typed in ours
+is lost if it never reaches memoQ, and a full editor is large. Workbench's grid
+alone is about 11,000 lines of Python, and none of it can be reused in this C#
+program.
+
+## What memoQ lets us do (checked 20 December 2026)
+
+**Reading: already built.** The live link (`src/Supervertaler.MemoQ.Preview`,
+memoQ's Preview SDK) sends every paragraph's source and target, every edit, and
+the cursor position. `LiveRows` splits paragraphs into grid rows. A row's inline
+tags are known only once memoQ has asked the plugin about that row
+(`CaptureStore`), for example after one Pre-translate.
+
+**Writing: only through memoQ asking us.** Staged translations (`stage_translations`,
+`Core/StagedTranslations.cs`) reach a row when memoQ asks the plugin for it:
+during Pre-translate, or when the cursor lands on the row.
+
+**No other local route exists** (REA, 20 December, memoQ 12.7.22):
+
+- memoQ's "Desktop API" (`MemoQ.Desktop.Client.MQServer.dll`) is memoQ desktop
+  calling a memoQ **server** under `/memoqdesktopapi`, with a server login. Nothing
+  on the desktop listens on it, and it cannot reach local projects or the editor.
+- memoQ desktop's only local listener is the Preview service we already use. Its
+  operations read content and go to a segment; none writes.
+- The command line (`/project`, `/document`, `/segment`) only opens a segment. No
+  COM automation. The add-in interfaces give no editor access.
+- The ribbon (DevExpress XtraBars 14.1) is not visible to Windows accessibility
+  (checked live: the window's whole UI Automation tree is 24 panes and the status
+  bar), so its buttons cannot be pressed by name.
+
+**Pre-translate can be started by a keyboard shortcut** (proven live). Its command,
+`PreTranslateAll`, can be bound in Options > Keyboard shortcuts; it ships with no
+key. Michael bound **Ctrl+Alt+Shift+P**, which no default shortcut uses. A test
+script brought memoQ to the front and sent the key, and memoQ opened its
+"Pre-translate and statistics" dialogue. Michael pressed OK, and the row that had a
+staged translation was filled, which the live link then confirmed. Bridge mode was
+on, so nothing went to the API and the other rows were left alone.
+
+**Jumping to a row does not write it** (proven live). `go_to_segment` moved memoQ's
+cursor to the staged row, memoQ asked the plugin for it, and the staged text became
+the top hit in Translation results, but the row stayed empty, even though
+"insert MT automatically" (`AutoInsertMT` in `Preferences-lookup.xml`) is on.
+
+**memoQ remembers the last Pre-translate options** in
+`C:\Users\<you>\AppData\Roaming\MemoQ\Preferences.xml` (`PreTransMT`,
+`PreTransLockPretranslated`, `PreTransSegmentsToConfirm`,
+`PreTransExpectedStateAfterPretranslation` and others) and, per project, which MT
+plugin it uses (`PreTransSelectedMTPlugins` in `Preferences-project.xml`).
+
+**The visible rows can be read from outside.** Each row on screen is a Windows
+RichEdit box that answers `WM_GETTEXT` (tags show as U+FFFC). Only the dozen or so
+rows on screen, so the live link stays the source; this is not used in the design.
+
+## The design
+
+### 1. The grid
+
+A new view in the Supervertaler for memoQ window (`src/Supervertaler.PromptEditor`),
+beside Prompt and Chat:
+
+| # | Source | In memoQ now | Staged (editable) | State |
+|---|---|---|---|---|
+
+- **Rows** come from the live link, laid out by `LiveRows`, for the document the
+  cursor is in. Without the live link the view says so and shows nothing: no
+  guessing from captured requests.
+- **In memoQ now** is the live target, read-only, updated as the translator types
+  in memoQ.
+- **Staged** is what Claude (or the translator) has staged for the row. Editing a
+  cell restages that row by its part id, with the row's own tags.
+- **State**, one of: *nothing staged*; *waiting* (staged, not yet in memoQ);
+  *landed* (memoQ's target equals what was staged); *changed in memoQ* (it landed,
+  then the translator edited it in memoQ); *tags not placed*; *not delivered*
+  (memoQ refused it, with the reason).
+- **Filter**: all rows, or only rows that need attention (waiting, tags, not
+  delivered).
+- **Clicking a row** moves memoQ's cursor there (`go_to_segment`), so the two grids
+  stay in step. That is all a click does in memoQ.
+- Inline tags are shown as short markers, as the chat shows them. The grid never
+  lets the translator delete or reorder a tag by accident; a staged text whose tags
+  differ from the source's gets *tags not placed* before it is sent.
+
+The view is **virtual**: it draws only the rows on screen, so a 5,000-row document
+(the `CaptureStore` limit per document) scrolls as smoothly as a 20-row one.
+
+### 2. Staging survives a restart
+
+Today staging lives in memoQ's memory and a memoQ restart empties it. A grid people
+work in cannot lose work that way. Staged pairs are written to disk per document
+(`<Supervertaler data folder>\memoq\staged\<document guid>.json`), keyed as now
+(part id, sentence, tagged source), and read back when memoQ starts. A pair whose
+source no longer matches the live row (the document was edited or re-imported) is
+shown as *source changed* and never delivered. Written atomically (temporary file,
+then rename), so a crash mid-write leaves the previous file whole.
+
+### 3. Send to memoQ
+
+One button, **Send to memoQ**, enabled when at least one row is *waiting*:
+
+1. **Check memoQ's saved Pre-translate options** and refuse, with a plain reason,
+   when they would do harm: rows locked or confirmed after pre-translation, MT off,
+   or Supervertaler not selected as the project's MT plugin. Refuse too when bridge
+   mode is off and unstaged rows would go to the API, unless the translator says
+   that is what they want.
+2. **Check memoQ is ready**: running, its main window enabled (no dialogue open).
+3. **Bring memoQ to the front and send the shortcut** (Ctrl+Alt+Shift+P by default;
+   the translator can record another). If memoQ did not come to the front, send
+   nothing.
+4. **Check that the "Pre-translate and statistics" dialogue opened.** If not, say
+   so: the most likely cause is a shortcut not bound, or bound to another key.
+5. **Leave OK to the translator.** The dialogue shows the options and the scope;
+   pressing OK is their decision. (Pressing OK for them could come later, once the
+   first part is trusted.)
+6. **Watch the live link** and update each row's state as memoQ fills it. When
+   Pre-translate is done, show a one-line summary: *12 landed, 1 not delivered (tags),
+   0 waiting*.
+
+Keys go to whichever window is in front, so the button sends them only straight
+after the translator clicked it, and only after step 3 confirmed memoQ is in front.
+
+The first time, the view explains how to bind the shortcut (Options > Keyboard
+shortcuts > Pre-Translate...) and offers a **Test** that opens the dialogue and
+nothing more.
+
+### 4. What Claude gains
+
+Nothing new is needed on the MCP side: `get_segments`, `stage_translations` and
+`compare_staged_to_grid` already do the work. The gain is for the translator, who
+now sees Claude's work in a grid as it arrives, can correct it before it reaches
+memoQ, and sends it with one click. One small addition is worth having: a tool, or a
+`get_staged` field, that tells Claude which staged rows the translator has edited in
+the grid, so it can learn from the corrections.
+
+## Limits and risks
+
+- **Rows are filled, not confirmed.** Pre-translate leaves them as pre-translated or
+  machine-translated; the translator confirms in memoQ. By design.
+- **memoQ decides which rows Pre-translate touches.** Rows already translated,
+  confirmed or locked are normally left alone, and a good TM match beats an MT hit,
+  depending on the options in the dialogue. memoQ's own documentation pages on this
+  could not be reached; to be checked in memoQ before writing the user help.
+- **Two grids.** The translator can edit a row in memoQ after staging. The grid shows
+  *changed in memoQ* and never sends over it: Pre-translate does not overwrite a row
+  the translator has worked on, and staging for that row is withdrawn.
+- **The keystroke route depends on memoQ's behaviour**, not a documented interface.
+  A memoQ update could rename the dialogue or change focus rules. Each step checks
+  its result and stops with a message rather than carrying on blind.
+- **Paragraphs versus rows.** The live link works in paragraphs; a paragraph memoQ
+  splits into several rows has known row boundaries only after memoQ has asked about
+  them. The grid shows such a paragraph as one row with a note until then.
+- **memoQ server projects** were not tested. Pre-translate permissions there may
+  differ.
+
+## Size
+
+A rough guide, not a promise:
+
+- Grid view with live rows, staged column, states and filter: the largest part.
+- Staging saved to disk, with the *source changed* check: small.
+- Send to memoQ (option check, shortcut, dialogue check, live summary): small to
+  medium.
+- Help page and the shortcut walkthrough: small.
+
+Together, perhaps a few weeks of work, against months for a full second editor.
+Scale assumption to test against: designed for 5,000 rows per document; to be tested
+at 20 (scratch project) and at a real job of 1,000+ rows.
+
+## Open questions for Michael
+
+1. Should Send to memoQ ever press OK itself (a setting, off by default), or always
+   leave it to the translator?
+2. Should editing a staged cell in the grid be allowed, or should corrections go
+   back through Claude?
+3. Is the grid a third tab beside Prompt and Chat, or its own window that can sit
+   on the second screen?
+4. Should the shortcut be fixed at Ctrl+Alt+Shift+P (simpler help), or recordable?
