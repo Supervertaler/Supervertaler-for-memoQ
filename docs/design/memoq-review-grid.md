@@ -15,7 +15,7 @@ then sends everything into memoQ.
 
 What it became: a **review grid**, not a second editor. The grid shows memoQ's live
 rows with Claude's staged translations beside them. The translator reads and
-corrects Claude's work there, sends it to memoQ with one click plus OK, and
+corrects Claude's work there, sends it to memoQ with one click, and
 confirms rows **in memoQ**, which stays the only place a row is finished.
 
 Why not a full second editor: two editable grids drift apart, work typed in ours
@@ -161,15 +161,26 @@ dialogue only resets rows Supervertaler selected and their text stays. Before
 pressing Enter it checks `Preferences-segmentstatus.xml` (New status Not started,
 All rows in scope) and that the dialogue that opened is Change segment status; if
 either is not so, it stops and leaves the dialogue to the translator. Scattered rows
-then cost the translator nothing until Pre-translate. (The Pre-translate OK stays
-with the translator, as decided earlier, unless Michael says otherwise.)
+then cost the translator nothing.
+
+**Later the same evening Michael extended this to Pre-translate: Supervertaler
+presses OK in both dialogues**, superseding the earlier "leave OK to the
+translator". Before pressing OK in Pre-translate it checks memoQ's saved options:
+`Preferences.xml` (MT on, no locking or confirming after pre-translation),
+`Preferences-project.xml` (Supervertaler selected as the project's MT plugin, and no
+TM selected for Pre-translate), and that the window that opened is "Pre-translate
+and statistics". Any doubt and it stops, leaving the dialogue open for the
+translator with a message saying why. Send to memoQ is then one click in
+Supervertaler.
 
 **Send to memoQ, as it now stands** (TMs deselected for Pre-translate once per
 project; both shortcuts bound once):
 
 1. For each run of rows the grid changed whose memoQ status is MT or Edited: jump to
-   the first row, Shift+Down to the last, Ctrl+Alt+Shift+C, translator presses OK.
-2. Ctrl+Alt+Shift+P once, translator presses OK. Empty, Not started and
+   the first row, Shift+Down to the last, Ctrl+Alt+Shift+C, Supervertaler presses OK
+   after its checks.
+2. Ctrl+Alt+Shift+P once (with the selection cleared first, or once per run; see
+   above), Supervertaler presses OK after its checks. Empty, Not started and
    Pre-translated rows need no step 1.
 3. The grid checks every row through the live link and marks anything that did not
    land.
@@ -276,11 +287,9 @@ One button, **Send to memoQ**, enabled when at least one row is *waiting*:
    nothing.
 4. **Check that the "Pre-translate and statistics" dialogue opened.** If not, say
    so: the most likely cause is a shortcut not bound, or bound to another key.
-5. **Leave OK to the translator.** The dialogue shows the options and the scope;
-   pressing OK is their decision. *Decided by Michael, 20 December 2026: always
-   leave OK to the translator for now.* Pressing OK for them may become an option
-   later, once translators know that the first run needs setting up (the shortcut,
-   and the options in that dialogue).
+5. **Press OK after the checks.** *First decided as "leave OK to the translator";
+   changed by Michael later on 20 December 2026: Supervertaler presses OK in both
+   dialogues* (see "Decided by Michael" above for the checks it makes first).
 6. **Watch the live link** and update each row's state as memoQ fills it. When
    Pre-translate is done, show a one-line summary: *12 landed, 1 not delivered (tags),
    0 waiting*.
@@ -337,8 +346,8 @@ at 20 (scratch project) and at a real job of 1,000+ rows.
 
 ## Open questions for Michael
 
-1. ~~Should Send to memoQ ever press OK itself?~~ Answered 20 December: no, always
-   leave it to the translator for now; maybe an option later (see step 5).
+1. ~~Should Send to memoQ ever press OK itself?~~ Answered 20 December: first no;
+   later that evening, yes, in both dialogues, after its checks (see step 5).
 2. ~~Can the translator edit staged cells?~~ Decided by Michael, 20 December: yes,
    **editable**. Each edit restages the row and is recorded, so Claude can see what
    the translator changed (see "What Claude gains").
