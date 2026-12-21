@@ -73,9 +73,10 @@ namespace Supervertaler.PromptEditor.Grid
         /// The rows to show. The row at the top and the selected row stay where
         /// they were when they are still there (by key); nothing scrolls by itself.
         /// </summary>
-        public void SetRows(IList<GridRow> rows)
+        public void SetRows(IList<GridRow> rows, bool fromTop = false)
         {
-            var topKey = _rows.Count > 0 && _scroll.Value < _rows.Count ? _rows[_scroll.Value].Key : null;
+            var topKey = !fromTop && _rows.Count > 0 && _scroll.Value < _rows.Count ? _rows[_scroll.Value].Key : null;
+            if (fromTop) { _selected = null; _scroll.Value = 0; }
             _rows = rows ?? new GridRow[0];
             _laid.Clear();
             _index = null;
@@ -95,6 +96,28 @@ namespace Supervertaler.PromptEditor.Grid
         }
 
         public void ScrollTo(int row) => _scroll.Value = Math.Max(0, Math.Min(_scroll.Maximum, row));
+
+        /// <summary>Whether row <paramref name="key"/> was wholly on screen when the grid last painted.</summary>
+        public bool InView(string key)
+        {
+            var i = IndexOf(key);
+            if (i < 0) return false;
+            foreach (var d in _drawn)
+                if (d.Key == i) return d.Value.Bottom <= ClientSize.Height;
+            return false;
+        }
+
+        /// <summary>Scrolls just enough to show row <paramref name="key"/>, if it is there.</summary>
+        public void ShowKey(string key)
+        {
+            var i = IndexOf(key);
+            if (i >= 0) ShowRow(i);
+        }
+
+        /// <summary>The scroll bar's width while it shows; it hides when every row fits.</summary>
+        // Control.Visible reads false while the window is hidden, so the grid keeps its own.
+        private bool _scrollShown = true;
+        private int ScrollWidth => _scrollShown ? _scroll.Width : 0;
 
         // Key to index, built on first use after a change: one pass, then lookups.
         private Dictionary<string, int> _index;
@@ -138,7 +161,7 @@ namespace Supervertaler.PromptEditor.Grid
         /// <summary>The left edge and width of each text column: Source, In memoQ now, Staged, State.</summary>
         private int[] Columns(out int[] widths)
         {
-            var inner = ClientSize.Width - _scroll.Width - Gutter;
+            var inner = ClientSize.Width - ScrollWidth - Gutter;
             var state = StateWidth;
             var text = Math.Max(Dpi.Scale(60), (inner - state) / 3);
             var x = Gutter;
@@ -214,7 +237,7 @@ namespace Supervertaler.PromptEditor.Grid
         {
             var g = e.Graphics;
             var lefts = Columns(out var widths);
-            var right = ClientSize.Width - _scroll.Width;
+            var right = ClientSize.Width - ScrollWidth;
             var p = Pad;
             _drawn.Clear();
 
@@ -229,6 +252,7 @@ namespace Supervertaler.PromptEditor.Grid
 
             if (_rows.Count == 0)
             {
+                FitScroll(true);
                 TextRenderer.DrawText(g, _empty, Font, new Rectangle(Dpi.Scale(24), head.Bottom, right - Dpi.Scale(48), ClientSize.Height - head.Bottom),
                     SystemColors.GrayText, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
                 return;
@@ -253,7 +277,10 @@ namespace Supervertaler.PromptEditor.Grid
                         g.FillRectangle(b, 0, y, Dpi.Scale(4), laid.Height);
 
                 DrawText(g, laid.Source, lefts[0] + p, y + p, fore);
-                DrawText(g, laid.InMemoQ, lefts[1] + p, y + p, fore);
+                if (row.InMemoQShared && string.IsNullOrEmpty(row.InMemoQ))
+                    TextRenderer.DrawText(g, SharedAbove, Font, new Point(lefts[1] + p, y + p), SystemColors.GrayText,
+                        TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+                else DrawText(g, laid.InMemoQ, lefts[1] + p, y + p, row.InMemoQShared ? SystemColors.GrayText : fore);
                 DrawText(g, laid.Staged, lefts[2] + p, y + p, row.Staged == null ? SystemColors.GrayText : fore);
 
                 // State: a dot in its colour, its name, and the reason below.
@@ -283,7 +310,24 @@ namespace Supervertaler.PromptEditor.Grid
             // How many rows fit, for Page Up and Page Down and the scroll bar's page.
             _scroll.LargeChange = Math.Max(1, _drawn.Count - 1);
             _scroll.Maximum = Math.Max(0, _rows.Count - 1 + _scroll.LargeChange - 1);
+
+            // Every row on screen from the first: nothing to scroll, so no scroll bar.
+            // Stable: hidden, the columns are wider and the rows no taller.
+            FitScroll(_scroll.Value == 0 && _drawn.Count == _rows.Count && y <= ClientSize.Height);
         }
+
+        internal const string SharedAbove = "(in the row above: memoQ's text for this paragraph is one)";
+
+        private void FitScroll(bool allFit)
+        {
+            if (_scrollShown != allFit) return;
+            _scrollShown = !allFit;
+            _scroll.Visible = _scrollShown;
+            _laid.Clear();
+            Invalidate();
+        }
+
+        internal bool ScrollBarShown => _scrollShown;
 
         private void DrawText(Graphics g, GridText t, int x, int y, Color fore)
         {

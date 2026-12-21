@@ -58,6 +58,7 @@ namespace Supervertaler.MemoQ.Core
         private static readonly Dictionary<string, Part> _parts = new Dictionary<string, Part>(StringComparer.Ordinal);
 
         private static Active _active;
+        private static long _changes;
         private static bool _toolConnected;
         private static DateTime _toolSeenUtc;
 
@@ -77,6 +78,7 @@ namespace Supervertaler.MemoQ.Core
                     if (!_parts.ContainsKey(p.PartId) && _parts.Count >= MaxParts) continue;
                     p.UpdatedUtc = DateTime.UtcNow;
                     _parts[p.PartId] = p;
+                    _changes++;
                 }
             }
         }
@@ -111,6 +113,7 @@ namespace Supervertaler.MemoQ.Core
             {
                 var gone = _parts.Keys.Where(id => !open.Contains(ViewKeyOf(id))).ToList();
                 foreach (var id in gone) _parts.Remove(id);
+                if (gone.Count > 0) _changes++;
 
                 // The cursor was in a document that has closed: it is nowhere.
                 if (_active != null && (_active.PartId == null || !_parts.ContainsKey(_active.PartId)))
@@ -122,12 +125,23 @@ namespace Supervertaler.MemoQ.Core
 
         public static void SetActive(Active active)
         {
-            lock (_lock) _active = active;
+            lock (_lock) { _active = active; _changes++; }
         }
 
         public static void NoteTool(bool connected)
         {
-            lock (_lock) { _toolConnected = connected; _toolSeenUtc = DateTime.UtcNow; }
+            lock (_lock)
+            {
+                if (_toolConnected != connected) _changes++;
+                _toolConnected = connected;
+                _toolSeenUtc = DateTime.UtcNow;
+            }
+        }
+
+        /// <summary>Goes up whenever a paragraph arrives or goes, the cursor moves or the tool connects or drops: for "has anything changed".</summary>
+        public static long Changes
+        {
+            get { lock (_lock) return _changes; }
         }
 
         public static bool ToolAlive
@@ -286,7 +300,7 @@ namespace Supervertaler.MemoQ.Core
             lock (_lock)
             {
                 var n = _parts.Count;
-                _parts.Clear(); _active = null;
+                _parts.Clear(); _active = null; _changes++;
                 return n;
             }
         }

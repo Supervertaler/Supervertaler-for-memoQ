@@ -562,12 +562,50 @@ Each step ships on its own and is useful alone; later steps build on earlier one
    breaks, compared without spaces. After the message, the companion brings
    memoQ to the front itself (`UiaMemoQWindows.BringMemoQForward`).
    Linear in the document,
-   tested at 10,000 rows (`tools/send-verify-test.ps1`), except that
-   `LiveRows.Build` scans every row sharing a paragraph position's first six
-   characters: 5,000 rows that all begin alike take about 0.12 s.
+   tested at 10,000 rows (`tools/send-verify-test.ps1`). `LiveRows.Build` used to
+   scan every row sharing a paragraph position's first six characters (5,000 rows
+   that all begin alike: 0.14 s, 10,000: 0.63 s); since step 4 it tries each
+   length such rows come in instead (0.02 s and 0.05 s).
 4. **The grid, read-only:** middle column, Prompt/Grid switch, Pop out; memoQ's live
    rows with staged text beside them; virtualised for 5,000 rows; clicking a row
    moves memoQ there.
+   *Built 21 December (branch claude/memoq-grid-readonly), after Michael saw the
+   pictures (`tools/grid-picture.ps1`, `dist\grid-pictures\`).* Decisions, his:
+   - No row numbers (as in step 3). Rows are keyed by live part id and sentence.
+   - A single click selects; double-click or Enter moves memoQ there
+     (`POST /v1/goto` with the row's range), since a move can cost an AI lookup.
+     Arrow keys never move memoQ. The grid follows memoQ's cursor (from the live
+     link, free) and scrolls to it only if the previous active row was in view.
+   - A row memoQ splits at a line break shows as its halves until memoQ has asked
+     about it, then as one row with a return arrow at the break
+     (`StagingVerdict.Items`, the walk step 3's check now shares). Likewise a
+     paragraph memoQ has not asked about is one row: nothing says where its rows
+     divide, and its state is that of the paragraph as a whole.
+   - States: In memoQ, Waiting, Changed in memoQ (delivered, now other text),
+     Tags not placed (the tag outcome recorded for the staged text now shown),
+     Not delivered (staged before the last send of this document, not asked
+     during it: cleared when restaged, landed, or another document is sent),
+     Nothing staged. Every staged row is in exactly one count of the top line.
+   - A paragraph of several rows has one target in the live view: a row that
+     landed shows its own text, the paragraph's first other row shows the whole
+     target in grey, the rows after it say it is in the row above.
+   - Full wrap, equal columns, no scroll bar when everything fits; narrow, the
+     window's Prompt tab is called Grid while the middle column shows it.
+
+   Plumbing: `GET /v1/grid?since=<version>` (`GridRows.Build`) answers for the
+   cursor's document, else the one updated last; the version joins change
+   counters of the live view, the captured rows and the staging plus the last
+   send, so an idle grid's answer is "unchanged" (about 1 ms). A document switch
+   while rows are built is built again (three tries, then "busy"). The companion's
+   `GridFeed` asks once a second on its own thread only while the grid can be
+   seen, turns an answer into rows there, and the UI thread drops a snapshot
+   older than the one on screen. Disconnected or erring: the last rows greyed
+   under a banner; memoQ closed or no document: no rows.
+
+   Measured (`tools/grid-test.ps1`, rows that all begin alike, the worst case):
+   5,000 rows 17 ms in the plugin, 1.2 MB answer, 17 ms to build the rows,
+   3 MB held, 1 ms on the UI thread plus about 30 ms to paint; 10,000 rows
+   50 ms, 2.4 MB, 31 ms, 6 MB, 3 ms plus 33 ms. An idle grid: 1 ms a second.
 5. **Editable cells:** edits restage the row and are recorded for Claude; "changed
    in memoQ" taken into the grid before a send.
 6. **Editor features**, in order of use: find and replace, filters, termbase hits,

@@ -81,7 +81,7 @@ function Rows {
 $document = 'City bicycle manual.docx'
 
 function Display($view, $link, $doc, $rows, $last) {
-    $a = [object[]]::new(4); $a[0] = [Enum]::Parse($linkT, $link); $a[1] = $doc; $a[2] = $rows; $a[3] = $last
+    $a = [object[]]::new(6); $a[0] = [Enum]::Parse($linkT, $link); $a[1] = $doc; $a[2] = $rows; $a[3] = $last
     $view.GetType().GetMethod('Display', $Inst).Invoke($view, $a) | Out-Null
 }
 function SelectRow($view, $key) {

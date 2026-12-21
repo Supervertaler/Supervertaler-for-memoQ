@@ -23,7 +23,11 @@ namespace Supervertaler.PromptEditor.Grid
             MemoQClosed,
             /// <summary>Never connected, or no document open: no rows.</summary>
             NoDocument,
+            /// <summary>memoQ's add-in answered with an error: the rows are the last known.</summary>
+            Error,
         }
+
+        private string _documentKey;
 
         public readonly GridPanel Grid = new GridPanel { Dock = DockStyle.Fill };
         private readonly Label _title = new Label { AutoSize = true, Anchor = AnchorStyles.Left, UseMnemonic = false };
@@ -72,17 +76,29 @@ namespace Supervertaler.PromptEditor.Grid
         /// disconnected, they are greyed under a banner; with memoQ closed or no
         /// document, there are none.
         /// </summary>
-        public void Display(Link link, string document, IList<GridRow> rows, DateTime? lastUpdate = null)
+        public void Display(Link link, string document, IList<GridRow> rows, DateTime? lastUpdate = null,
+            string documentKey = null, string error = null)
         {
             // Visible reads false while the window is hidden, so whether the banner
             // shows is decided here, not read back from it.
-            var banner = link == Link.Disconnected;
+            var banner = link == Link.Disconnected || link == Link.Error;
+
+            // Another document: its rows start at the top, with nothing selected.
+            var fromTop = documentKey != null && _documentKey != null && documentKey != _documentKey;
+            if (documentKey != null) _documentKey = documentKey;
             switch (link)
             {
                 case Link.Live:
                     _banner.Visible = false;
                     Grid.Stale = false;
-                    Grid.SetRows(rows);
+                    Grid.SetRows(rows, fromTop);
+                    break;
+                case Link.Error:
+                    _banner.Text = "memoQ's Supervertaler add-in could not give the rows (" + (error ?? "no reason given")
+                                   + "), so these may be out of date. Trying again.";
+                    _banner.Visible = true;
+                    Grid.Stale = true;
+                    Grid.SetRows(rows, fromTop);
                     break;
                 case Link.Disconnected:
                     _banner.Text = "Not connected to memoQ's live document view, so these rows may be out of date"
@@ -90,7 +106,7 @@ namespace Supervertaler.PromptEditor.Grid
                                    + ". They update again when it reconnects.";
                     _banner.Visible = true;
                     Grid.Stale = true;
-                    Grid.SetRows(rows);
+                    Grid.SetRows(rows, fromTop);
                     break;
                 case Link.MemoQClosed:
                     _banner.Visible = false;
@@ -104,25 +120,47 @@ namespace Supervertaler.PromptEditor.Grid
                     break;
             }
             _banner.Height = banner ? Font.Height * 2 : 0;
-            _title.Text = link == Link.Live || link == Link.Disconnected ? document ?? "" : "Grid";
+            if (link == Link.MemoQClosed || link == Link.NoDocument) _documentKey = null;
+            _title.Text = link == Link.Live || link == Link.Disconnected || link == Link.Error ? document ?? "" : "Grid";
             _counts.Text = Counts(link, Grid.Rows);
         }
 
-        private static string Counts(Link link, IList<GridRow> rows)
+        /// <summary>
+        /// Staged rows by what became of them. Every staged row is in exactly one
+        /// of in memoQ, waiting, changed and to check; a state added later must
+        /// be given a place here (grid-test checks every state).
+        /// </summary>
+        internal static int[] Tally(IList<GridRow> rows)
         {
-            if (link != Link.Live && link != Link.Disconnected) return "";
-            int staged = 0, landed = 0, waiting = 0, problems = 0;
+            int staged = 0, landed = 0, waiting = 0, changed = 0, check = 0;
             foreach (var r in rows)
             {
                 if (r.State == RowState.NothingStaged) continue;
                 staged++;
-                if (r.State == RowState.Landed) landed++;
-                else if (r.State == RowState.Waiting) waiting++;
-                else if (r.State == RowState.TagsNotPlaced || r.State == RowState.NotDelivered) problems++;
+                switch (r.State)
+                {
+                    case RowState.Landed: landed++; break;
+                    case RowState.Waiting: waiting++; break;
+                    case RowState.ChangedInMemoQ: changed++; break;
+                    case RowState.TagsNotPlaced: case RowState.NotDelivered: check++; break;
+                }
             }
-            var text = rows.Count.ToString("N0") + (rows.Count == 1 ? " row" : " rows") + ", " + staged.ToString("N0") + " staged: "
-                       + landed.ToString("N0") + " in memoQ, " + waiting.ToString("N0") + " waiting";
-            if (problems > 0) text += ", " + problems.ToString("N0") + " to check";
+            return new[] { staged, landed, waiting, changed, check };
+        }
+
+        internal static string Counts(Link link, IList<GridRow> rows)
+        {
+            if (link != Link.Live && link != Link.Disconnected && link != Link.Error) return "";
+            var t = Tally(rows);
+            var text = rows.Count.ToString("N0") + (rows.Count == 1 ? " row" : " rows") + ", " + t[0].ToString("N0") + " staged";
+            if (t[0] > 0)
+            {
+                var parts = new List<string> { t[1].ToString("N0") + " in memoQ" };
+                if (t[2] > 0) parts.Add(t[2].ToString("N0") + " waiting");
+                if (t[3] > 0) parts.Add(t[3].ToString("N0") + " changed in memoQ");
+                if (t[4] > 0) parts.Add(t[4].ToString("N0") + " to check");
+                text += ": " + string.Join(", ", parts);
+            }
             return text + (link == Link.Live ? " \u2013 live" : "");
         }
     }

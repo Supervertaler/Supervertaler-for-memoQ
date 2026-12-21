@@ -115,6 +115,9 @@ namespace Supervertaler.MemoQ.Core
             /// <summary>The last request the row arrived in, of any size: whether memoQ asked about it during a send (<see cref="CurrentBatch"/>).</summary>
             public long LastAskedBatch;
 
+            /// <summary>The request <see cref="Delivered"/> answered: whether a send's Pre-translate put it in the row, or a grid lookup only offered it.</summary>
+            public long DeliveredInBatch;
+
             /// <summary>What the plugin last handed memoQ for the row, as tagged text in the source's tag numbers; null when nothing.</summary>
             public string Delivered;
 
@@ -184,6 +187,7 @@ namespace Supervertaler.MemoQ.Core
 
                 doc.LastSeenUtc = DateTime.UtcNow;
                 var batch = ++_batch;
+                _changes++;
 
                 foreach (var seen in rows)
                 {
@@ -223,6 +227,14 @@ namespace Supervertaler.MemoQ.Core
             }
         }
 
+        private static long _changes;
+
+        /// <summary>Goes up whenever a row is recorded, delivered or given a tag outcome: for "has anything changed".</summary>
+        public static long Changes
+        {
+            get { lock (_lock) return _changes; }
+        }
+
         /// <summary>The number of the latest request recorded; a later one asked after this moment.</summary>
         public static long CurrentBatch
         {
@@ -238,6 +250,8 @@ namespace Supervertaler.MemoQ.Core
                 if (!_docs.TryGetValue(key, out var doc) || !doc.Rows.TryGetValue(rowId, out var row)) return;
                 row.Delivered = delivered;
                 row.DeliveredFrom = from;
+                row.DeliveredInBatch = row.LastAskedBatch;
+                _changes++;
             }
         }
 
@@ -255,6 +269,7 @@ namespace Supervertaler.MemoQ.Core
                 row.TagNote = note;
                 row.StagedTarget = note == null ? null : stagedTarget;
                 if (withheld) row.Delivered = row.DeliveredFrom = null;
+                _changes++;
             }
         }
 
@@ -272,7 +287,7 @@ namespace Supervertaler.MemoQ.Core
         /// <summary>Forgets every captured document. For tests.</summary>
         internal static void Clear()
         {
-            lock (_lock) _docs.Clear();
+            lock (_lock) { _docs.Clear(); _changes++; }
         }
 
         public static void Record(EngineContext context, string taggedSource)

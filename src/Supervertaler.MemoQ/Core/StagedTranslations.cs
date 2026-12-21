@@ -209,6 +209,7 @@ namespace Supervertaler.MemoQ.Core
                     if (old != null) Unindex(old);
 
                     _entries[exactKey] = entry;
+                    _changes++;
                     if (!_loose.TryGetValue(entry.LooseKey, out var variants))
                         _loose[entry.LooseKey] = variants = new List<Entry>(1);
                     variants.Add(entry);
@@ -329,6 +330,20 @@ namespace Supervertaler.MemoQ.Core
             }
         }
 
+        private static long _changes;
+
+        /// <summary>Goes up whenever a pair is staged or the staging is cleared: for "has anything changed".</summary>
+        public static long Changes
+        {
+            get { lock (_lock) return _changes; }
+        }
+
+        /// <summary>The order number of the newest entry staged: an entry with a higher one was staged after this moment.</summary>
+        public static long LatestOrder
+        {
+            get { lock (_lock) return _order; }
+        }
+
         /// <summary>Every staged entry with the words of <paramref name="source"/>, oldest first. Copies.</summary>
         public static List<Entry> VariantsOf(string source, string langPair)
         {
@@ -424,6 +439,7 @@ namespace Supervertaler.MemoQ.Core
                 var n = _entries.Count;
                 _entries.Clear();
                 _loose.Clear();
+                _changes++;
                 return n;
             }
         }

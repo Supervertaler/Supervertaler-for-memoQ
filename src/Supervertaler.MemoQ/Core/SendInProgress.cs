@@ -39,6 +39,7 @@ namespace Supervertaler.MemoQ.Core
         private static string _lastToken;
         private static long _startBatch;
         private static Guid? _document;
+        private static long _endBatch = long.MaxValue, _stagedOrder;
 
         /// <summary>
         /// Opens a window of <paramref name="length"/> (cut to between one second
@@ -53,12 +54,15 @@ namespace Supervertaler.MemoQ.Core
             var token = Guid.NewGuid().ToString("N");
             var batch = CaptureStore.CurrentBatch;
             var document = PreviewStore.ActiveDocument();
+            var order = StagedTranslations.LatestOrder;
             lock (Gate)
             {
                 _token = token;
                 _lastToken = token;
                 _startBatch = batch;
                 _document = document;
+                _endBatch = long.MaxValue;
+                _stagedOrder = order;
                 _until = Stopwatch.GetTimestamp() + (long)(length.TotalSeconds * Stopwatch.Frequency);
             }
             PluginLog.Write($"send to memoQ: started, unstaged rows get no result for at most {length.TotalSeconds:0} s");
@@ -76,6 +80,7 @@ namespace Supervertaler.MemoQ.Core
             {
                 if (string.IsNullOrEmpty(token) || !string.Equals(token, _token, StringComparison.Ordinal)) return false;
                 _token = null;
+                _endBatch = CaptureStore.CurrentBatch;
             }
             PluginLog.Write("send to memoQ: ended");
             return true;
@@ -96,6 +101,29 @@ namespace Supervertaler.MemoQ.Core
                 document = _document;
                 return !string.IsNullOrEmpty(token) && string.Equals(token, _lastToken, StringComparison.Ordinal);
             }
+        }
+
+        /// <summary>The latest send, kept after it ends, for the review grid.</summary>
+        internal sealed class LastSend
+        {
+            public string Token;
+            public Guid? Document;
+
+            /// <summary>memoQ's requests during the send: after StartBatch, up to EndBatch (no end while it runs, or when it lapsed).</summary>
+            public long StartBatch, EndBatch;
+
+            /// <summary>The newest staging order when it began: an entry with a higher one was staged since.</summary>
+            public long StagedOrder;
+        }
+
+        /// <summary>The latest send, or null when there has been none since memoQ started.</summary>
+        public static LastSend Last()
+        {
+            lock (Gate)
+                return _lastToken == null ? null : new LastSend
+                {
+                    Token = _lastToken, Document = _document, StartBatch = _startBatch, EndBatch = _endBatch, StagedOrder = _stagedOrder
+                };
         }
 
         /// <summary>Whether a send's window is open now.</summary>

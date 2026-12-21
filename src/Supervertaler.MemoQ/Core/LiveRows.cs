@@ -270,17 +270,23 @@ namespace Supervertaler.MemoQ.Core
                 same.Add(row);
             }
 
-            var byPrefix = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            // The rows by how they begin, and within that by their lengths: a place
+            // in a paragraph is tried once per length a row there can have, not
+            // once per row. Documents where many rows begin alike ("The device
+            // according to claim") made the scan quadratic: 0.6 s for 10,000
+            // such rows, which the review grid would pay on every refresh.
+            var byPrefix = new Dictionary<string, Bucket>(StringComparer.Ordinal);
             var shortOnes = new List<string>();
             foreach (var words in byWords.Keys)
             {
                 if (words.Length < Prefix) { shortOnes.Add(words); continue; }
                 var key = words.Substring(0, Prefix);
-                if (!byPrefix.TryGetValue(key, out var list)) byPrefix[key] = list = new List<string>(1);
-                list.Add(words);
+                if (!byPrefix.TryGetValue(key, out var bucket)) byPrefix[key] = bucket = new Bucket();
+                bucket.Words.Add(words);
             }
             // Longest first: "Yes. No." before "Yes." where both were asked about.
-            foreach (var list in byPrefix.Values) list.Sort((a, b) => b.Length.CompareTo(a.Length));
+            foreach (var bucket in byPrefix.Values)
+                bucket.Lengths = bucket.Words.Select(w => w.Length).Distinct().OrderByDescending(n => n).ToArray();
             shortOnes.Sort((a, b) => b.Length.CompareTo(a.Length));
 
             var paragraphs = new List<Paragraph>(parts.Count);
@@ -326,8 +332,8 @@ namespace Supervertaler.MemoQ.Core
 
                     string found = null;
                     var length = 0;
-                    if (text.Length - at >= Prefix && byPrefix.TryGetValue(text.Substring(at, Prefix), out var candidates))
-                        found = candidates.FirstOrDefault(w => EndsCleanly(text, at, w));
+                    if (text.Length - at >= Prefix && byPrefix.TryGetValue(text.Substring(at, Prefix), out var bucket))
+                        found = bucket.Find(text, at);
                     if (found == null) found = shortOnes.FirstOrDefault(w => EndsCleanly(text, at, w));
                     if (found != null) length = found.Length;
 
@@ -389,6 +395,25 @@ namespace Supervertaler.MemoQ.Core
 
             Place(all, byWords);
             return paragraphs;
+        }
+
+        /// <summary>The rows that begin alike, and the lengths they come in, longest first.</summary>
+        private sealed class Bucket
+        {
+            public readonly HashSet<string> Words = new HashSet<string>(StringComparer.Ordinal);
+            public int[] Lengths;
+
+            /// <summary>The longest of these rows standing at <paramref name="at"/> and ending cleanly, or null.</summary>
+            public string Find(string text, int at)
+            {
+                foreach (var n in Lengths)
+                {
+                    if (n > text.Length - at) continue;
+                    var w = text.Substring(at, n);
+                    if (Words.Contains(w) && EndsCleanly(text, at, w)) return w;
+                }
+                return null;
+            }
         }
 
         /// <summary>

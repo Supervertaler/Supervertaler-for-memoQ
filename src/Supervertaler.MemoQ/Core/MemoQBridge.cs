@@ -308,6 +308,7 @@ namespace Supervertaler.MemoQ.Core
                 case "POST /v1/send/begin": HandleSendBegin(ctx); return;
                 case "POST /v1/send/end": HandleSendEnd(ctx); return;
                 case "GET /v1/send/verify": HandleSendVerify(ctx); return;
+                case "GET /v1/grid": HandleGrid(ctx); return;
                 case "GET /v1/prompts": HandlePromptList(ctx); return;
                 case "GET /v1/prompt": HandlePromptGet(ctx); return;
                 case "POST /v1/prompt": HandlePromptSave(ctx); return;
@@ -1178,6 +1179,61 @@ namespace Supervertaler.MemoQ.Core
         /// document, so the companion window can wait for memoQ's last writes.
         /// Not an assistant tool.
         /// </summary>
+        /// <summary>
+        /// The review grid: every row of the document the cursor is in (else
+        /// the one updated last), with its staged translation and state.
+        /// <c>since</c> is the version the caller has: when nothing has changed
+        /// the answer is that alone, so a grid can ask every second for nothing.
+        /// </summary>
+        private void HandleGrid(HttpListenerContext ctx)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var body = new GridBody { Connected = PreviewStore.ToolAlive };
+            body.Version = GridVersion(body.Connected);
+            if (string.Equals(Query(ctx)["since"], body.Version, StringComparison.Ordinal))
+            {
+                body.Unchanged = true;
+                TryWrite(ctx, 200, Json(body));
+                return;
+            }
+
+            // A document switch while the rows are built: build again for the new
+            // one, so an answer never carries the rows of a document memoQ left.
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                var open = PreviewStore.Documents();
+                var document = open.FirstOrDefault();
+                if (document == null) { body.Rows = new GridRowBody[0]; break; }
+
+                var r = GridRows.Build(document, open, SendInProgress.Last(), PreviewStore.GetActive());
+                var now = PreviewStore.Documents().FirstOrDefault();
+                if (now != null && now.DocumentGuid != document.DocumentGuid) continue;
+
+                body.Document = r.DocumentName;
+                body.DocumentGuid = r.DocumentGuid.ToString();
+                body.ActiveKey = r.ActiveKey;
+                body.LastUpdate = r.LastUpdateUtc == DateTime.MinValue ? null : r.LastUpdateUtc.ToString("o");
+                body.Rows = r.Rows.Select(x => new GridRowBody
+                {
+                    Key = x.Key, PartId = x.PartId, SourceStart = x.SourceStart, SourceLength = x.SourceLength,
+                    Source = x.Source, InMemoQ = x.InMemoQ, Shared = x.InMemoQShared, Staged = x.Staged,
+                    State = x.State, Note = x.Note, Joined = x.Joined
+                }).ToArray();
+                break;
+            }
+            if (body.Rows == null) { body.Busy = true; body.Rows = new GridRowBody[0]; }
+            body.Ms = sw.ElapsedMilliseconds;
+            TryWrite(ctx, 200, Json(body));
+        }
+
+        /// <summary>Changes whenever anything the grid shows could have changed.</summary>
+        private static string GridVersion(bool connected)
+        {
+            var send = SendInProgress.Last();
+            return string.Join(".", PreviewStore.Changes, CaptureStore.Changes, StagedTranslations.Changes,
+                send == null ? "-" : send.Token + (send.EndBatch == long.MaxValue ? "r" : "e"), connected ? "c" : "d");
+        }
+
         private void HandleSendVerify(HttpListenerContext ctx)
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -3074,6 +3130,37 @@ namespace Supervertaler.MemoQ.Core
             [DataMember(Name = "quietMs")] public long QuietMs { get; set; }
             [DataMember(Name = "ms")] public long Ms { get; set; }
             [DataMember(Name = "rows")] public SendVerifyRowBody[] Rows { get; set; }
+        }
+
+        [DataContract]
+        internal class GridBody
+        {
+            [DataMember(Name = "version")] public string Version { get; set; }
+            [DataMember(Name = "unchanged")] public bool Unchanged { get; set; }
+            [DataMember(Name = "connected")] public bool Connected { get; set; }
+            [DataMember(Name = "busy", EmitDefaultValue = false)] public bool Busy { get; set; }
+            [DataMember(Name = "document", EmitDefaultValue = false)] public string Document { get; set; }
+            [DataMember(Name = "documentGuid", EmitDefaultValue = false)] public string DocumentGuid { get; set; }
+            [DataMember(Name = "activeKey", EmitDefaultValue = false)] public string ActiveKey { get; set; }
+            [DataMember(Name = "lastUpdate", EmitDefaultValue = false)] public string LastUpdate { get; set; }
+            [DataMember(Name = "ms")] public long Ms { get; set; }
+            [DataMember(Name = "rows", EmitDefaultValue = false)] public GridRowBody[] Rows { get; set; }
+        }
+
+        [DataContract]
+        internal class GridRowBody
+        {
+            [DataMember(Name = "key")] public string Key { get; set; }
+            [DataMember(Name = "partId")] public string PartId { get; set; }
+            [DataMember(Name = "start")] public int SourceStart { get; set; }
+            [DataMember(Name = "length")] public int SourceLength { get; set; }
+            [DataMember(Name = "source")] public string Source { get; set; }
+            [DataMember(Name = "inMemoQ")] public string InMemoQ { get; set; }
+            [DataMember(Name = "shared", EmitDefaultValue = false)] public bool Shared { get; set; }
+            [DataMember(Name = "staged")] public string Staged { get; set; }
+            [DataMember(Name = "state")] public string State { get; set; }
+            [DataMember(Name = "note", EmitDefaultValue = false)] public string Note { get; set; }
+            [DataMember(Name = "joined", EmitDefaultValue = false)] public bool Joined { get; set; }
         }
 
         [DataContract]

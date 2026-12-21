@@ -49,5 +49,16 @@ namespace Supervertaler.PromptEditor.Grid
         /// nothing tells the halves belong together, and each is a row of its own.
         /// </summary>
         public bool Joined;
+
+        /// <summary>
+        /// The paragraph holds several rows and memoQ's text for it is not cut by
+        /// row: <see cref="InMemoQ"/> is the whole paragraph's, on its first such
+        /// row, and blank on the rows after it.
+        /// </summary>
+        public bool InMemoQShared;
+
+        /// <summary>Where go to aims: the live paragraph, and the row's place in its source (length 0: the whole paragraph).</summary>
+        public string PartId;
+        public int SourceStart, SourceLength;
     }
 }

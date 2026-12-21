@@ -1,5 +1,7 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Supervertaler.MemoQ.Core;
 using Supervertaler.PromptEditor.Grid;
@@ -16,6 +18,12 @@ namespace Supervertaler.PromptEditor
         private GridView _grid;
         private GridPopout _gridPopout;
         private Label _gridAway;
+        private GridFeed _gridFeed;
+        private long _gridSeq;
+        private string _gridActive, _gridDocument;
+
+        /// <summary>How long the last refresh took on the UI thread, in milliseconds (for tests and the log).</summary>
+        internal long GridApplyMs { get; private set; }
 
         /// <summary>True when the middle column shows the grid.</summary>
         internal bool GridShown { get; private set; }
@@ -27,6 +35,8 @@ namespace Supervertaler.PromptEditor
 
             _grid = new GridView { Dock = DockStyle.Fill, Visible = false };
             _grid.PopOutClicked += (s, e) => { if (_gridPopout == null) PopOutGrid(); else PutGridBack(closeWindow: true); };
+            _grid.Grid.GoToRow += GoToInMemoQ;
+            FormClosed += (s, e) => _gridFeed?.Dispose();
 
             _gridAway = new Label
             {
@@ -65,6 +75,78 @@ namespace Supervertaler.PromptEditor
             _promptPane.Visible = !grid;
             _grid.Visible = grid && _gridPopout == null;
             _gridAway.Visible = grid && _gridPopout != null;
+
+            // Narrow, the middle column is one tab beside Chat: named after what it shows.
+            if (_tabPrompt != null) _tabPrompt.Text = grid && _gridPopout == null ? "Grid" : "Prompt";
+            FeedGrid();
+        }
+
+        /// <summary>Asks memoQ for rows only while the grid can be seen: in the middle column or in its own window.</summary>
+        private void FeedGrid()
+        {
+            var wanted = (GridShown && _gridPopout == null) || _gridPopout != null;
+            if (wanted && _gridFeed == null)
+                _gridFeed = new GridFeed(GridFeed.BridgeFetch(), DeliverGrid);
+            if (_gridFeed != null) _gridFeed.Enabled = wanted;
+        }
+
+        // On the feed's thread: hand the snapshot to the UI thread, unless the window has gone.
+        private void DeliverGrid(GridSnapshot s)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            try { BeginInvoke((Action)(() => ApplyGrid(s))); }
+            catch (InvalidOperationException) { } // closing (ObjectDisposedException is one too)
+        }
+
+        /// <summary>
+        /// Shows a snapshot. One older than what is on screen is dropped. The
+        /// grid follows memoQ's cursor only when its row was in view, so someone
+        /// reading elsewhere is never moved.
+        /// </summary>
+        internal void ApplyGrid(GridSnapshot s)
+        {
+            if (s == null || s.Seq <= _gridSeq || _grid.IsDisposed) return;
+            var sw = Stopwatch.StartNew();
+            _gridSeq = s.Seq;
+
+            var switched = s.DocumentKey != null && s.DocumentKey != _gridDocument;
+            var follow = s.ActiveKey != null && s.ActiveKey != _gridActive
+                         && (_gridActive == null || switched || _grid.Grid.InView(_gridActive));
+
+            _grid.Display(s.Link, s.Document, s.Rows, s.LastUpdate, s.DocumentKey, s.Error);
+            if (follow) _grid.Grid.ShowKey(s.ActiveKey);
+            if (s.DocumentKey != null) _gridDocument = s.DocumentKey;
+            _gridActive = s.Link == GridView.Link.Live || s.Link == GridView.Link.Disconnected ? s.ActiveKey : null;
+            GridApplyMs = sw.ElapsedMilliseconds;
+        }
+
+        /// <summary>Double-click or Enter: memoQ moves there. Away from the UI thread; a failure says so in the status bar.</summary>
+        private void GoToInMemoQ(GridRow row)
+        {
+            if (row?.PartId == null) return;
+            _status.Text = "Moving memoQ to the row...";
+            Task.Run(() =>
+            {
+                string problem = null;
+                try
+                {
+                    using (var client = MemoQBridgeClient.TryConnect(out var reason, TimeSpan.FromSeconds(15)))
+                    {
+                        if (client == null) problem = reason;
+                        else client.GoTo(row.PartId, row.SourceStart, row.SourceLength);
+                    }
+                }
+                catch (Exception e) { problem = e.Message; }
+                _gridFeed?.Wake();
+                if (IsDisposed || !IsHandleCreated) return;
+                try
+                {
+                    BeginInvoke((Action)(() => _status.Text = problem == null
+                        ? "memoQ moved to the row."
+                        : "memoQ could not be moved to the row: " + problem));
+                }
+                catch (InvalidOperationException) { }
+            });
         }
 
         internal GridView GridViewForTests => _grid;
@@ -83,6 +165,7 @@ namespace Supervertaler.PromptEditor
             _gridPopout.Controls.Add(_grid);
             _gridPopout.Show(this);
             ShowGrid(false);
+            FeedGrid();
         }
 
         internal void PutGridBack(bool closeWindow)

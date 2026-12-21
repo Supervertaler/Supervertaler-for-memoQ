@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 
 namespace Supervertaler.MemoQ.Core
 {
@@ -191,7 +192,7 @@ namespace Supervertaler.MemoQ.Core
         }
 
         /// <summary>Whether a staged translation is what the target says: the whole of it, or for one row of several, part of it.</summary>
-        private static bool Lands(string staged, string target, bool whole)
+        internal static bool Lands(string staged, string target, bool whole)
         {
             if (staged.Length == 0) return false;
 
@@ -235,28 +236,58 @@ namespace Supervertaler.MemoQ.Core
         internal const int MostBreaksInARow = 3;
 
         /// <summary>
-        /// After a send: every row of <paramref name="document"/> that has a
-        /// staged translation, compared by its words with the live link, as
-        /// <see cref="Build"/> compares them, and for each that did not land the
-        /// reason, from what the plugin recorded when memoQ asked about the row.
-        /// <paramref name="sinceBatch"/> is the last request before the send: a
-        /// row whose last request is no later was not asked about during it.
-        ///
-        /// <para>A row with a line-break tag reaches the live view as two
-        /// paragraphs, neither of which is the row; such a row is found by
-        /// joining the end of one paragraph to the start of the next (up to
-        /// <see cref="MostBreaksInARow"/> breaks) and comparing without spaces,
-        /// since the tag stands where a space or nothing was.</para>
-        ///
-        /// Linear in the document: dictionary lookups, a bounded number per paragraph.
+        /// One row of a document as the live link shows it: a sentence of a
+        /// paragraph, a whole paragraph that was staged whole, or a row memoQ
+        /// splits at a line break over two or more paragraphs, joined.
         /// </summary>
-        public static SendResult ForSend(PreviewStore.Part document, long sinceBatch, int maxRows)
+        internal sealed class Item
         {
-            var result = new SendResult { DocumentName = document.DocumentName };
-            var open = PreviewStore.Documents();
+            public string PartId;
+            /// <summary>From 1 when the paragraph holds several rows, else 0.</summary>
+            public int Sentence;
+            /// <summary>Where the row starts in its (first) paragraph's source, and how long it is there: for go to.</summary>
+            public int SourceStart, SourceLength;
+            /// <summary>The source as the live view has it; a joined row in its parts, one per paragraph.</summary>
+            public List<string> SourceParts = new List<string>();
+            /// <summary>The live target to show: the paragraph's (several parts for a joined row).</summary>
+            public List<string> TargetParts = new List<string>();
+            /// <summary>The paragraph holds several rows, and its target is theirs together.</summary>
+            public bool TargetShared;
+            public bool Joined;
+            public CaptureStore.Row Row;
+            public List<StagedTranslations.Entry> Variants;
+            /// <summary>What a staged translation is compared with: the target's words, without spaces for a joined row.</summary>
+            public string CompareTarget;
+            public bool CompareWhole, Squeezed;
+            /// <summary>Every paragraph the row covers, and where in each (for the active row).</summary>
+            public List<KeyValuePair<string, int[]>> Spans = new List<KeyValuePair<string, int[]>>();
+
+            public string Source(string between) => string.Join(between, SourceParts);
+            public bool TargetEmpty => CompareTarget.Length == 0;
+
+            public bool Lands() => Variants.Any(v => LandsOne(this, v));
+        }
+
+        /// <summary>Whether <paramref name="v"/>'s words are in the row's live target.</summary>
+        internal static bool LandsOne(Item item, StagedTranslations.Entry v)
+        {
+            var words = LiveRows.Words(v.Target);
+            return Lands(item.Squeezed ? Squeeze(words) : words, item.CompareTarget, item.CompareWhole);
+        }
+
+        /// <summary>
+        /// Every row of <paramref name="document"/>, in order, with its staged
+        /// translations. A row memoQ split at a line break is joined only once
+        /// memoQ has asked about it (it is then a captured row no paragraph
+        /// holds); before that its halves are rows of their own. Linear: a
+        /// dictionary lookup per row, a bounded few per paragraph break.
+        /// </summary>
+        internal static List<Item> Items(PreviewStore.Part document, IList<PreviewStore.Part> open, out DateTime lastUpdateUtc)
+        {
             var pair = (document.SourceLangCode ?? "?") + "-" + (document.TargetLangCode ?? "?");
             var rows = LiveRows.RowsFor(document, open);
             var paragraphs = LiveRows.Build(PreviewStore.Rows(document.DocumentGuid), rows);
+            lastUpdateUtc = DateTime.MinValue;
 
             // The rows no paragraph holds, by their words without spaces: candidates for a split row.
             var placed = new HashSet<CaptureStore.Row>(paragraphs.SelectMany(p => p.Sentences).Where(s => s.Row != null).Select(s => s.Row));
@@ -268,105 +299,152 @@ namespace Supervertaler.MemoQ.Core
                 if (key.Length > 0 && !unplaced.ContainsKey(key)) unplaced[key] = row;
             }
 
+            var items = new List<Item>(paragraphs.Count);
+            var skipHead = false;
             for (var i = 0; i < paragraphs.Count; i++)
             {
                 var paragraph = paragraphs[i];
                 var part = paragraph.Part;
-                if (part.UpdatedUtc > result.LastUpdateUtc) result.LastUpdateUtc = part.UpdatedUtc;
-                var target = LiveRows.Words(part.Target);
+                if (part.UpdatedUtc > lastUpdateUtc) lastUpdateUtc = part.UpdatedUtc;
                 var count = paragraph.Sentences.Count;
+                var target = LiveRows.Words(part.Target);
 
+                var join = unplaced.Count > 0 && !(skipHead && count == 1) ? JoinFrom(paragraphs, i, unplaced, pair) : null;
+                var from = skipHead ? 1 : 0;
+                var to = join != null ? count - 1 : count;
+
+                var sentences = new List<Item>();
                 var anyStaged = false;
-                for (var n = 0; n < count; n++)
+                for (var n = from; n < to; n++)
                 {
                     var s = paragraph.Sentences[n];
-                    var variants = StagedTranslations.VariantsOf(s.LookupSource, pair);
-                    if (variants.Count == 0) continue;
-                    anyStaged = true;
-                    Judge(result, part.PartId, count > 1 ? n + 1 : 0, s.Source, s.Row, variants,
-                        v => Lands(LiveRows.Words(v.Target), target, count == 1), target.Length == 0, sinceBatch, maxRows);
+                    var item = new Item
+                    {
+                        PartId = part.PartId, Sentence = count > 1 ? n + 1 : 0, SourceStart = s.Start, SourceLength = s.Length,
+                        Row = s.Row, Variants = StagedTranslations.VariantsOf(s.LookupSource, pair),
+                        CompareTarget = target, CompareWhole = count == 1, TargetShared = count > 1
+                    };
+                    item.SourceParts.Add(s.Source);
+                    item.TargetParts.Add(part.Target ?? "");
+                    item.Spans.Add(new KeyValuePair<string, int[]>(part.PartId, new[] { s.Start, s.Length }));
+                    anyStaged |= item.Variants.Count > 0;
+                    sentences.Add(item);
                 }
 
-                // Staged as the whole paragraph, which memoQ then split into rows.
-                if (!anyStaged && count > 1)
+                // Staged as the whole paragraph, which memoQ then split into rows: one row.
+                List<StagedTranslations.Entry> whole = null;
+                if (!anyStaged && count > 1 && from == 0 && join == null)
+                    whole = StagedTranslations.VariantsOf(part.Source, pair);
+                if (whole != null && whole.Count > 0)
                 {
-                    var whole = StagedTranslations.VariantsOf(part.Source, pair);
-                    if (whole.Count > 0)
-                        Judge(result, part.PartId, 0, paragraph.Sentences[0].Source, paragraph.Sentences[0].Row, whole,
-                            v => Lands(LiveRows.Words(v.Target), target, true), target.Length == 0, sinceBatch, maxRows);
+                    var item = new Item
+                    {
+                        PartId = part.PartId, SourceStart = 0, SourceLength = 0, Row = paragraph.Sentences[0].Row, Variants = whole,
+                        CompareTarget = target, CompareWhole = true
+                    };
+                    item.SourceParts.Add(part.Source ?? "");
+                    item.TargetParts.Add(part.Target ?? "");
+                    item.Spans.Add(new KeyValuePair<string, int[]>(part.PartId, new[] { 0, (part.Source ?? "").Length }));
+                    items.Add(item);
                 }
+                else items.AddRange(sentences);
 
-                if (unplaced.Count > 0) i = SplitRowFrom(paragraphs, i, unplaced, pair, result, sinceBatch, maxRows);
+                skipHead = false;
+                if (join == null) continue;
+                items.Add(join.Item);
+                if (paragraphs[join.Last].Sentences.Count == 1) i = join.Last;
+                else { i = join.Last - 1; skipHead = true; }
+            }
+            return items;
+        }
+
+        private sealed class Join
+        {
+            public Item Item;
+            public int Last;
+        }
+
+        /// <summary>
+        /// A captured row that starts in the last, unplaced stretch of paragraph
+        /// <paramref name="i"/> and ends at the start of a later one (up to
+        /// <see cref="MostBreaksInARow"/> breaks), compared without spaces, since
+        /// the line-break tag stands where a space or nothing was. Null if none.
+        /// </summary>
+        private static Join JoinFrom(List<LiveRows.Paragraph> paragraphs, int i, Dictionary<string, CaptureStore.Row> unplaced, string pair)
+        {
+            var first = paragraphs[i];
+            if (first.Sentences.Count == 0) return null;
+            var tail = first.Sentences[first.Sentences.Count - 1];
+            if (tail.Known) return null;
+
+            var joined = Squeeze(tail.Words);
+            for (var j = i + 1; j < paragraphs.Count && j <= i + MostBreaksInARow; j++)
+            {
+                var next = paragraphs[j];
+                if (next.Sentences.Count == 0 || next.Sentences[0].Known) return null;
+                joined += Squeeze(next.Sentences[0].Words);
+
+                if (unplaced.TryGetValue(joined, out var row))
+                {
+                    unplaced.Remove(joined);
+                    var item = new Item
+                    {
+                        PartId = first.Part.PartId, Sentence = first.Sentences.Count > 1 ? first.Sentences.Count : 0,
+                        SourceStart = tail.Start, SourceLength = tail.Length, Row = row, Joined = true, Squeezed = true,
+                        Variants = StagedTranslations.VariantsOf(row.Source, pair),
+                        CompareWhole = first.Sentences.Count == 1 && next.Sentences.Count == 1,
+                        TargetShared = first.Sentences.Count > 1 || next.Sentences.Count > 1
+                    };
+                    var target = new StringBuilder();
+                    for (var k = i; k <= j; k++)
+                    {
+                        var p = paragraphs[k];
+                        var s = k == i ? tail : p.Sentences[0];
+                        item.SourceParts.Add(s.Source);
+                        item.TargetParts.Add(p.Part.Target ?? "");
+                        item.Spans.Add(new KeyValuePair<string, int[]>(p.Part.PartId, new[] { s.Start, s.Length }));
+                        target.Append(Squeeze(LiveRows.Words(p.Part.Target)));
+                    }
+                    item.CompareTarget = target.ToString();
+                    return new Join { Item = item, Last = j };
+                }
+                if (next.Sentences.Count > 1) return null;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// After a send: every row of <paramref name="document"/> that has a
+        /// staged translation, compared by its words with the live link, and for
+        /// each that did not land the reason, from what the plugin recorded when
+        /// memoQ asked about the row. <paramref name="sinceBatch"/> is the last
+        /// request before the send: a row whose last request is no later was not
+        /// asked about during it. Rows as <see cref="Items"/> finds them.
+        /// </summary>
+        public static SendResult ForSend(PreviewStore.Part document, long sinceBatch, int maxRows)
+        {
+            var result = new SendResult { DocumentName = document.DocumentName };
+            foreach (var item in Items(document, PreviewStore.Documents(), out result.LastUpdateUtc))
+            {
+                if (item.Variants.Count == 0) continue;
+                result.Staged++;
+                if (item.Lands()) { result.Landed++; continue; }
+                if (result.NotLanded.Count >= maxRows) { result.Truncated = true; continue; }
+
+                var reason = WhyNot(item.Row, item.TargetEmpty, sinceBatch);
+                result.NotLanded.Add(new SendRow
+                {
+                    PartId = item.PartId,
+                    Sentence = item.Sentence,
+                    Source = Short(item.Source(" ")),
+                    Reason = reason.Key,
+                    Explanation = reason.Value
+                });
             }
             return result;
         }
 
-        /// <summary>
-        /// A row that starts in the last, unplaced stretch of paragraph
-        /// <paramref name="i"/> and ends in a later one; judged if found. Returns
-        /// the paragraph to carry on after: the one it ends in, or <paramref name="i"/>.
-        /// </summary>
-        private static int SplitRowFrom(List<LiveRows.Paragraph> paragraphs, int i, Dictionary<string, CaptureStore.Row> unplaced,
-            string pair, SendResult result, long sinceBatch, int maxRows)
-        {
-            var first = paragraphs[i];
-            if (first.Sentences.Count == 0) return i;
-            var tail = first.Sentences[first.Sentences.Count - 1];
-            if (tail.Known) return i;
-
-            var joined = Squeeze(tail.Words);
-            var shown = tail.Source;
-            for (var j = i + 1; j < paragraphs.Count && j <= i + MostBreaksInARow; j++)
-            {
-                var next = paragraphs[j];
-                if (next.Sentences.Count == 0 || next.Sentences[0].Known) return i;
-                var head = next.Sentences[0];
-                joined += Squeeze(head.Words);
-                shown += " " + head.Source;
-
-                if (unplaced.TryGetValue(joined, out var row))
-                {
-                    var variants = StagedTranslations.VariantsOf(row.Source, pair);
-                    if (variants.Count == 0) return i;
-                    unplaced.Remove(joined);
-
-                    var whole = first.Sentences.Count == 1 && next.Sentences.Count == 1;
-                    var target = "";
-                    for (var k = i; k <= j; k++) target += Squeeze(LiveRows.Words(paragraphs[k].Part.Target));
-                    Judge(result, first.Part.PartId, first.Sentences.Count > 1 ? first.Sentences.Count : 0, shown, row, variants,
-                        v => Lands(Squeeze(LiveRows.Words(v.Target)), target, whole), target.Length == 0, sinceBatch, maxRows);
-
-                    // Paragraph j has more rows after this one: let the caller read them.
-                    return next.Sentences.Count == 1 ? j : i;
-                }
-                if (next.Sentences.Count > 1) return i;
-            }
-            return i;
-        }
-
         private static string Squeeze(string words) => (words ?? "").Replace(" ", "");
-
-        private static void Judge(SendResult result, string partId, int sentence, string source, CaptureStore.Row row,
-            List<StagedTranslations.Entry> variants, Func<StagedTranslations.Entry, bool> lands, bool empty, long sinceBatch, int maxRows)
-        {
-            result.Staged++;
-            if (variants.Any(lands))
-            {
-                result.Landed++;
-                return;
-            }
-            if (result.NotLanded.Count >= maxRows) { result.Truncated = true; return; }
-
-            var reason = WhyNot(row, empty, sinceBatch);
-            result.NotLanded.Add(new SendRow
-            {
-                PartId = partId,
-                Sentence = sentence,
-                Source = Short(source),
-                Reason = reason.Key,
-                Explanation = reason.Value
-            });
-        }
 
         /// <summary>
         /// Why a staged row's words are not in memoQ, from the plugin's record

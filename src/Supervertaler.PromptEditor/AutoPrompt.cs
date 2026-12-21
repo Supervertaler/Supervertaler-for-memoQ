@@ -28,11 +28,12 @@ namespace Supervertaler.PromptEditor
     /// </summary>
     internal sealed class MemoQBridgeClient : IDisposable
     {
-        private readonly HttpClient _http = new HttpClient { Timeout = TimeSpan.FromMinutes(6) };
+        private readonly HttpClient _http;
         private readonly string _base;
 
-        private MemoQBridgeClient(string baseUrl, string token)
+        private MemoQBridgeClient(string baseUrl, string token, TimeSpan timeout)
         {
+            _http = new HttpClient { Timeout = timeout };
             _base = baseUrl;
             _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
         }
@@ -44,11 +45,47 @@ namespace Supervertaler.PromptEditor
         /// whose process has exited is treated as absent: memoQ closed without
         /// tidying up, and the port in the file is nobody's.
         /// </summary>
-        public static MemoQBridgeClient TryConnect(out string reason)
+        public static MemoQBridgeClient TryConnect(out string reason) => TryConnect(out reason, TimeSpan.FromMinutes(6));
+
+        /// <summary>As <see cref="TryConnect(out string)"/>, with a time limit of one's own for each request.</summary>
+        public static MemoQBridgeClient TryConnect(out string reason, TimeSpan timeout)
         {
             return TryReadHandshake(out var baseUrl, out var token, out reason)
-                ? new MemoQBridgeClient(baseUrl, token)
+                ? new MemoQBridgeClient(baseUrl, token, timeout)
                 : null;
+        }
+
+        /// <summary>The review grid's rows, or only "unchanged" when they are still <paramref name="since"/>.</summary>
+        public Grid.GridAnswer Grid(string since)
+        {
+            var response = _http.GetAsync(_base + "/v1/grid?since=" + Uri.EscapeDataString(since ?? "")).GetAwaiter().GetResult();
+            var json = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            if ((int)response.StatusCode == 404)
+                throw new InvalidOperationException("the add-in in memoQ is older than this grid; install the same version in both");
+            if (!response.IsSuccessStatusCode)
+                throw new InvalidOperationException(Deserialize<ErrorBody>(json)?.Error ?? ("HTTP " + (int)response.StatusCode));
+            return Deserialize<Grid.GridAnswer>(json);
+        }
+
+        /// <summary>Moves memoQ's cursor to a row of the live view: its paragraph, and its place in the paragraph's source.</summary>
+        public void GoTo(string partId, int sourceStart, int sourceLength)
+        {
+            var body = new StringContent(Serialize(new GoToBody { PartId = partId, SourceStart = sourceStart, SourceLength = sourceLength }),
+                Encoding.UTF8, "application/json");
+            var response = _http.PostAsync(_base + "/v1/goto", body).GetAwaiter().GetResult();
+            if (!response.IsSuccessStatusCode)
+            {
+                var json = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                throw new InvalidOperationException(Deserialize<ErrorBody>(json)?.Error ?? ("HTTP " + (int)response.StatusCode));
+            }
+        }
+
+        [DataContract]
+        internal class GoToBody
+        {
+            [DataMember(Name = "partId")] public string PartId { get; set; }
+            [DataMember(Name = "sourceStart")] public int SourceStart { get; set; }
+            [DataMember(Name = "sourceLength")] public int SourceLength { get; set; }
         }
 
         /// <summary>
