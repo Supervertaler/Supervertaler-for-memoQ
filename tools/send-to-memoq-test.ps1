@@ -36,7 +36,7 @@ function Check($ok, $what) {
     if ($ok) { Write-Host "PASS  $what" } else { Write-Host "FAIL  $what"; $script:fails++ }
 }
 
-Add-Type -ReferencedAssemblies @($RefCopy, 'System.Windows.Forms', 'System.Drawing') -TypeDefinition @'
+$fakeCs = @'
 using System;
 using System.Collections.Generic;
 using System.Reflection;
@@ -216,8 +216,9 @@ public static class SendDriver
         Action<string> say = delegate (string line) { fake.Log.Add("say:" + line); };
         Func<long> now = delegate { return fake.Now; };
         Action<int> sleep = delegate (int ms) { fake.Now += ms; };
+        Action<string> log = delegate (string line) { fake.Log.Add("log:" + line); };
         object send = Activator.CreateInstance(t, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public, null,
-            new object[] { fake, begin, end, say, now, sleep }, null);
+            new object[] { fake, begin, end, say, now, sleep, log }, null);
         if (cts == null) cts = new CancellationTokenSource();
         object result = t.GetMethod("Run", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
             .Invoke(send, new object[] { cts.Token });
@@ -232,7 +233,16 @@ public static class SendDriver
     }
 }
 
-// The test window for part 3: memoQ's control kinds under memoQ-style names.
+'@
+
+# The test window for parts 3 and 4: memoQ's control kinds under memoQ-style
+# names. Part 4 runs it in a process of its own, as memoQ is.
+$dialogueCs = @'
+using System;
+using System.Threading;
+using System.Windows.Forms;
+
+// The test window: memoQ's control kinds under memoQ-style names.
 public class OffScreenDialogue : Form
 {
     public int OkClicks;
@@ -293,6 +303,7 @@ public class OffScreenDialogue : Form
     public void CloseFromAnyThread() { BeginInvoke(new Action(Close)); }
 }
 '@
+Add-Type -ReferencedAssemblies @($RefCopy, 'System.Windows.Forms', 'System.Drawing') -TypeDefinition ($fakeCs + "`n" + ($dialogueCs -replace '(?m)^using [^;]+;\s*$', ''))
 
 $S = [Reflection.BindingFlags]'Static,NonPublic,Public'
 $checksT = $editor.GetType('Supervertaler.PromptEditor.Send.SendChecks', $true)
@@ -386,6 +397,7 @@ $iBegin = [array]::IndexOf($r.Log, 'tab:rpPreparation')
 Check ($r.Begins -eq 1 -and $r.Ends -eq 1) 'happy path: send window opened once and closed once'
 Check ($r.Fake.Tab -eq 'rpEdit') 'happy path: the ribbon is back on the tab the translator had'
 Check ($r.Reset -and (NoDash $r.Message)) 'happy path: reports the reset; no em dash in the message'
+Check ((@($r.Log | Where-Object { $_ -like 'log:*' }).Count -ge 8) -and ($r.Log -contains 'log:OK pressed in Pre-translate') -and (@($r.Log | Where-Object { $_ -like 'log:finished: Done*' }).Count -eq 1)) 'happy path: every step is logged, ending with the outcome'
 Check ($r.Fake.Now -lt 60000) "happy path: took $([int]($r.Fake.Now/1000)) s of memoQ's time with a 7 s Pre-translate dialogue"
 
 $r = Send { param($f) $f.Warnings = 'Segment 12: no staged translation matched its tags.' }
@@ -456,7 +468,7 @@ Check ($r.Outcome -eq 'Stopped' -and (Count $r.Log 'ok:ChangeSegmentStatusForm/b
 Ended $r 'new status not settable'
 
 $r = Send { param($f) $f.LeaveProgressOpen('From yesterday') }
-Check ($r.Outcome -eq 'Done' -and $r.Log[1] -eq 'ok:ProgressForm/bClose') 'a Progress window left from earlier: closed first, then Done'
+Check ($r.Outcome -eq 'Done' -and @($r.Log | Where-Object { $_ -like 'ok:*' })[0] -eq 'ok:ProgressForm/bClose') 'a Progress window left from earlier: closed first, then Done'
 
 $r = Send { param($f) $f.Modal = 'OptionsForm' }
 Check ($r.Outcome -eq 'Stopped' -and $r.Begins -eq 0 -and $r.Message -like '*Close it*') 'memoQ already shows a dialogue: stopped before anything, send never begun'
@@ -515,6 +527,74 @@ try {
 finally {
     $form.CloseFromAnyThread()
 }
+
+# ---- 4. a press that stays pending, in another process --------------------
+# memoQ's ribbon click does not return while the dialogue it opened is open.
+# The live test of 21 December 2026 stalled there: the press was pending on a
+# thread of the send's own process, and UI Automation answered nothing else
+# from that process (as the REA session had seen). Presses now go through a
+# helper process, which the send ends as soon as the press has had its effect.
+#
+# What this part can and cannot show: the test window runs in a process of its
+# own and its OK click stays busy for 25 s in a message loop (no window, no
+# focus). A WinForms button pressed this way does not answer UI Automation from
+# ANY process until its click returns (measured: 20 s with no answer); memoQ's
+# DevExpress ribbon, by the REA session's live test, does answer a fresh process.
+# So this checks the helper's handling - pressed, still pending, ended, and UI
+# Automation answering again afterwards - not memoQ's ribbon itself.
+Write-Host '--- 4. a pending press does not stall the send'
+$events = Join-Path $env:SV_TEST_DATA 'busy-events.txt'
+$hostOut = Join-Path $env:SV_TEST_DATA 'busy-host.txt'
+$hostPs1 = Join-Path $env:SV_TEST_DATA 'busy-host.ps1'
+Remove-Item $events, $hostOut -ErrorAction SilentlyContinue
+$hostScript = @"
+`$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+$dialogueCs
+'@
+`$form = New-Object OffScreenDialogue
+`$form.add_Shown({ [Console]::Out.WriteLine('HWND ' + `$form.Handle.ToInt64()); [Console]::Out.Flush() })
+`$form.Controls['bOK'].add_Click({
+    Add-Content -Path '$events' -Value 'click'
+    `$sw = [Diagnostics.Stopwatch]::StartNew()
+    while (`$sw.ElapsedMilliseconds -lt 25000) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 10 }
+    Add-Content -Path '$events' -Value 'click returned'
+})
+`$quit = New-Object Windows.Forms.Timer
+`$quit.Interval = 90000
+`$quit.add_Tick({ `$form.Close() })
+`$quit.Start()
+[Windows.Forms.Application]::Run(`$form)
+"@
+Set-Content -Path $hostPs1 -Value $hostScript -Encoding UTF8
+$busy = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $hostPs1 `
+    -RedirectStandardOutput $hostOut -WindowStyle Hidden -PassThru
+try {
+    $line = $null
+    $deadline = [DateTime]::Now.AddSeconds(30)
+    while (-not $line -and [DateTime]::Now -lt $deadline) {
+        $line = Get-Content $hostOut -ErrorAction SilentlyContinue | Where-Object { $_ -like 'HWND *' } | Select-Object -First 1
+        Start-Sleep -Milliseconds 200
+    }
+    Check ($line -ne $null) 'the busy test window started in its own process'
+    $bh = [IntPtr][long]($line -replace 'HWND ', '')
+    function Call($name, $a) { return $uiaT.GetMethod($name, $S).Invoke($null, $a) }
+    Check (Call 'PressIn' @($bh, 'bOK')) 'the busy button is pressed through the helper'
+    Start-Sleep -Milliseconds 300
+    Check ((Get-Content $events -ErrorAction SilentlyContinue) -contains 'click' -and -not ((Get-Content $events) -contains 'click returned')) 'and its click is still busy'
+    $deadline = [DateTime]::Now.AddSeconds(40)
+    while (-not ((Get-Content $events -ErrorAction SilentlyContinue) -contains 'click returned') -and [DateTime]::Now -lt $deadline) { Start-Sleep -Milliseconds 250 }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $on = Call 'IsOnIn' @($bh, 'cbUseMT')
+    Check ($on -eq $true -and $sw.ElapsedMilliseconds -lt 5000) "once the click has returned, UI Automation answers at once ($($sw.ElapsedMilliseconds) ms)"
+}
+finally {
+    if (-not $busy.HasExited) { $busy.Kill() }
+}
+$log = Get-Content (Join-Path $env:SV_TEST_DATA 'editor.log') -ErrorAction SilentlyContinue
+Check (@($log | Where-Object { $_ -like '*helper for test press bOK ended (its press was still pending)*' }).Count -ge 1) 'the log says the helper was ended with its press pending'
+Check (@($log | Where-Object { $_ -like '*UI Automation: read cbUseMT = True*' }).Count -ge 1) "every UI Automation call is in the harness's own editor.log, not the real one"
 
 Write-Host ''
 Write-Host "SEND TO MEMOQ TEST COMPLETE - $fails failure(s)"

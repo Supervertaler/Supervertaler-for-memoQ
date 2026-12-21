@@ -28,9 +28,29 @@ namespace Supervertaler.PromptEditor.Send
     /// limit: a memoQ that stops answering makes a step fail, never the
     /// companion window hang.</para>
     /// </summary>
-    internal sealed class UiaMemoQWindows : IMemoQWindows
+    internal sealed class UiaMemoQWindows : IMemoQWindows, IDisposable
     {
         private static readonly TimeSpan CallLimit = TimeSpan.FromSeconds(20);
+
+        /// <summary>
+        /// The helper process holding a press (see <see cref="PressMain"/>), or
+        /// null. Measured offline 20 December 2026 (tools\send-to-memoq-test.ps1):
+        /// while a press is pending - and memoQ's ribbon press stays pending for
+        /// as long as the dialogue it opened is open - every other UI Automation
+        /// call from this process gets no answer. Ending the process that holds
+        /// the press releases them; the press itself has already happened. That
+        /// is the sequence the REA session used live. Only the send's thread uses
+        /// this field.
+        /// </summary>
+        private Process _presser;
+        private string _presserWhat;
+
+        // The automation ID of the last modal window read, so that polling a
+        // window already known asks UI Automation nothing.
+        private IntPtr _knownWindow;
+        private string _knownId;
+
+        public void Dispose() => EndPress("the send ended");
 
         // ---- the memoQ process and its windows (plain Win32) ----------------
 
@@ -101,7 +121,23 @@ namespace Supervertaler.PromptEditor.Send
             if (!IsRunning() || IsWindowEnabled(_main)) return null;
             var h = ModalHandle();
             if (h == IntPtr.Zero) return "";
-            return Call(uia => Text(uia.ElementFromHandle(h), AutomationIdProperty)) ?? "";
+            if (h == _knownWindow && IsWindow(h)) return _knownId;
+
+            // A new window: whatever a pending press opened has appeared.
+            EndPress("a new window is up (" + WindowTitle(h) + ")");
+            var id = Call("automation id of " + WindowTitle(h), uia => Text(uia.ElementFromHandle(h), AutomationIdProperty));
+            if (id == null) return "";
+            _knownWindow = h;
+            _knownId = id;
+            SendLog.Write("memoQ shows " + (id.Length == 0 ? "a window without an id" : id) + " (" + WindowTitle(h) + ")");
+            return id;
+        }
+
+        private static string WindowTitle(IntPtr h)
+        {
+            var sb = new StringBuilder(256);
+            GetWindowText(h, sb, sb.Capacity);
+            return "\"" + sb + "\"";
         }
 
         public string ModalDialogueTitle()
@@ -118,8 +154,9 @@ namespace Supervertaler.PromptEditor.Send
         public string SelectedRibbonTab()
         {
             if (!IsRunning()) return null;
+            EndPress("reading the ribbon");
             var main = _main;
-            return Call(uia =>
+            return Call("selected ribbon tab", uia =>
             {
                 var root = uia.ElementFromHandle(main);
                 var known = root.FindFirst(TreeScope.Descendants, uia.CreatePropertyCondition(NameProperty, SendToMemoQ.RibbonTab));
@@ -138,8 +175,9 @@ namespace Supervertaler.PromptEditor.Send
         public bool SelectRibbonTab(string tab)
         {
             if (!IsRunning()) return false;
+            EndPress("selecting a ribbon tab");
             var main = _main;
-            return Call(uia =>
+            return Call("select ribbon tab " + tab, uia =>
             {
                 var element = uia.ElementFromHandle(main)
                     .FindFirst(TreeScope.Descendants, uia.CreatePropertyCondition(NameProperty, tab));
@@ -154,41 +192,9 @@ namespace Supervertaler.PromptEditor.Send
         public bool PressRibbonButton(string group, string caption)
         {
             if (!IsRunning()) return false;
-            var main = _main;
-            var found = new ManualResetEventSlim(false);
-            var ok = false;
-
-            // Found and pressed on one thread of its own, which the press then
-            // holds for as long as memoQ's dialogue is open. Never joined.
-            var thread = new Thread(() =>
-            {
-                try
-                {
-                    var uia = (IUIAutomation)new CUIAutomationClass();
-                    var g = uia.ElementFromHandle(main)
-                        .FindFirst(TreeScope.Descendants, uia.CreatePropertyCondition(NameProperty, group));
-                    var buttons = g?.FindAll(TreeScope.Children, uia.CreateTrueCondition());
-                    IUIAutomationElement button = null;
-                    for (var i = 0; buttons != null && i < buttons.get_Length(); i++)
-                    {
-                        var b = buttons.GetElement(i);
-                        if (caption == null || SameCaption(Text(b, NameProperty), caption)) { button = b; break; }
-                    }
-                    var invoke = button?.GetCurrentPattern(InvokePattern) as IUIAutomationInvokePattern;
-                    ok = invoke != null;
-                    found.Set();
-                    invoke?.Invoke();
-                }
-                catch (Exception)
-                {
-                    found.Set();
-                }
-            }) { IsBackground = true, Name = "Send to memoQ: ribbon press" };
-            thread.SetApartmentState(ApartmentState.MTA);
-            thread.Start();
-
-            found.Wait(CallLimit);
-            return ok;
+            EndPress("pressing again");
+            return StartPress("ribbon " + group + " / " + (caption ?? "(first button)"),
+                new[] { "ribbon", _main.ToInt64().ToString(), group, caption ?? "-" }) != null;
         }
 
         internal static bool SameCaption(string a, string b) =>
@@ -198,30 +204,36 @@ namespace Supervertaler.PromptEditor.Send
 
         public bool SelectOption(string dialogue, string control)
         {
+            EndPress("setting " + control);
             var h = Dialogue(dialogue);
             return h != IntPtr.Zero && SelectOptionIn(h, control);
         }
 
         public bool? IsOn(string dialogue, string control)
         {
+            EndPress("reading " + control);
             var h = Dialogue(dialogue);
             return h == IntPtr.Zero ? null : IsOnIn(h, control);
         }
 
         public string ReadText(string dialogue, string control)
         {
+            EndPress("reading " + control);
             var h = Dialogue(dialogue);
             return h == IntPtr.Zero ? null : ReadTextIn(h, control);
         }
 
         public bool Press(string dialogue, string control)
         {
+            EndPress("pressing " + control);
             var h = Dialogue(dialogue);
-            return h != IntPtr.Zero && PressIn(h, control);
+            if (h == IntPtr.Zero) return false;
+            return StartPress(dialogue + " / " + control, new[] { "control", h.ToInt64().ToString(), control }) != null;
         }
 
         public double[] ReadProgress(string dialogue, string control)
         {
+            EndPress("reading " + control);
             var h = Dialogue(dialogue);
             return h == IntPtr.Zero ? null : ReadProgressIn(h, control);
         }
@@ -229,10 +241,13 @@ namespace Supervertaler.PromptEditor.Send
         /// <summary>The modal window, if it is <paramref name="dialogue"/>.</summary>
         private IntPtr Dialogue(string dialogue)
         {
-            var h = ModalHandle();
-            if (h == IntPtr.Zero) return IntPtr.Zero;
-            var id = Call(uia => Text(uia.ElementFromHandle(h), AutomationIdProperty));
-            return id == dialogue ? h : IntPtr.Zero;
+            var id = ModalDialogue();
+            if (id != dialogue)
+            {
+                SendLog.Write("expected " + dialogue + ", memoQ shows " + (id ?? "no dialogue"));
+                return IntPtr.Zero;
+            }
+            return _knownWindow;
         }
 
         // The window-handle forms below are what tools\send-to-memoq-test.ps1
@@ -241,7 +256,7 @@ namespace Supervertaler.PromptEditor.Send
 
         internal static bool SelectOptionIn(IntPtr window, string control)
         {
-            return Call(uia =>
+            return Call("set " + control, uia =>
             {
                 var e = Find(uia, window, control);
                 if (e == null) return false;
@@ -267,7 +282,7 @@ namespace Supervertaler.PromptEditor.Send
 
         internal static bool? IsOnIn(IntPtr window, string control)
         {
-            return Call<bool?>(uia =>
+            return Call<bool?>("read " + control, uia =>
             {
                 var e = Find(uia, window, control);
                 return e == null ? (bool?)null : IsOn(e);
@@ -276,7 +291,7 @@ namespace Supervertaler.PromptEditor.Send
 
         internal static string ReadTextIn(IntPtr window, string control)
         {
-            return Call(uia =>
+            return Call("read " + control, uia =>
             {
                 var e = Find(uia, window, control);
                 if (e == null) return null;
@@ -285,38 +300,148 @@ namespace Supervertaler.PromptEditor.Send
             });
         }
 
+        /// <summary>
+        /// Presses a button in <paramref name="window"/> through the helper
+        /// process, then gives the press 1.5 s to finish before ending the
+        /// helper. For tools\send-to-memoq-test.ps1; the send keeps its helper
+        /// until it sees what the press did.
+        /// </summary>
         internal static bool PressIn(IntPtr window, string control)
         {
-            // A dialogue's own button returns at once (REA), but it is pressed
-            // on a thread of its own like the ribbon, in case it opens something.
-            var found = new ManualResetEventSlim(false);
-            var ok = false;
-            var thread = new Thread(() =>
+            var p = StartPressStatic("press " + control, new[] { "control", window.ToInt64().ToString(), control });
+            if (p == null) return false;
+            Stop(p, "test press " + control);
+            return true;
+        }
+
+        // ---- presses, in a helper process ----------------------------------------
+
+        /// <summary>
+        /// Starts this exe as a helper that finds the button and presses it, and
+        /// waits for it to say which. Returns the helper, still running if the
+        /// press is still pending, or null when the button was not found.
+        /// </summary>
+        private Process StartPress(string what, string[] args)
+        {
+            var p = StartPressStatic(what, args);
+            if (p != null) { _presser = p; _presserWhat = what; }
+            return p;
+        }
+
+        private static Process StartPressStatic(string what, string[] args)
+        {
+            var sw = Stopwatch.StartNew();
+            Process p;
+            try
             {
-                try
+                var psi = new ProcessStartInfo(typeof(UiaMemoQWindows).Assembly.Location,
+                    PressArgument + " " + string.Join(" ", Array.ConvertAll(args, Quote)))
                 {
-                    var uia = (IUIAutomation)new CUIAutomationClass();
-                    var e = Find(uia, window, control);
-                    var invoke = e?.GetCurrentPattern(InvokePattern) as IUIAutomationInvokePattern;
-                    var enabled = e != null && IsTrue(e.GetCurrentPropertyValue(IsEnabledProperty));
-                    ok = invoke != null && enabled;
-                    found.Set();
-                    if (ok) invoke.Invoke();
-                }
-                catch (Exception)
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                };
+                p = Process.Start(psi);
+            }
+            catch (Exception ex)
+            {
+                SendLog.Write("press " + what + ": could not start the helper: " + ex.Message);
+                return null;
+            }
+
+            var line = p.StandardOutput.ReadLineAsync();
+            var answered = line.Wait(CallLimit);
+            var answer = answered ? line.Result : null;
+            SendLog.Write("press " + what + ": helper " + p.Id + " said " + (answer ?? (answered ? "nothing" : "nothing within 20 s"))
+                          + " after " + sw.ElapsedMilliseconds + " ms");
+            if (answer == "pressed") return p;
+            Stop(p, what);
+            return null;
+        }
+
+        /// <summary>
+        /// Ends the helper holding a press, so that UI Automation answers again.
+        /// Called before every UI Automation call; does nothing when there is none.
+        /// </summary>
+        private void EndPress(string why)
+        {
+            var p = _presser;
+            if (p == null) return;
+            _presser = null;
+            SendLog.Write("ending the press of " + _presserWhat + ": " + why);
+            Stop(p, _presserWhat);
+        }
+
+        private static void Stop(Process p, string what)
+        {
+            try
+            {
+                if (!p.WaitForExit(1500))
                 {
-                    found.Set();
+                    p.Kill();
+                    p.WaitForExit(5000);
+                    SendLog.Write("helper for " + what + " ended (its press was still pending)");
                 }
-            }) { IsBackground = true, Name = "Send to memoQ: press" };
-            thread.SetApartmentState(ApartmentState.MTA);
-            thread.Start();
-            found.Wait(CallLimit);
-            return ok;
+                else SendLog.Write("helper for " + what + " finished by itself, exit code " + p.ExitCode);
+            }
+            catch (Exception ex) { SendLog.Write("helper for " + what + ": " + ex.Message); }
+            finally { p.Dispose(); }
+        }
+
+        private static string Quote(string a) => "\"" + (a ?? "").Replace("\"", "") + "\"";
+
+        internal const string PressArgument = "--send-to-memoq-press";
+
+        /// <summary>
+        /// The helper: <c>Supervertaler.PromptEditor.exe --send-to-memoq-press
+        /// ribbon &lt;main window&gt; &lt;group&gt; &lt;caption or -&gt;</c>, or
+        /// <c>control &lt;dialogue window&gt; &lt;automation id&gt;</c>. Prints
+        /// "pressed" or "missing", then presses, which may not return until memoQ's
+        /// dialogue closes or the send ends this process. Started by Program.Main
+        /// before anything else.
+        /// </summary>
+        internal static int PressMain(string[] args)
+        {
+            try
+            {
+                var uia = (IUIAutomation)new CUIAutomationClass();
+                var window = new IntPtr(long.Parse(args[2]));
+                IUIAutomationElement target = null;
+                if (args[1] == "ribbon")
+                {
+                    var caption = args[4] == "-" ? null : args[4];
+                    var g = uia.ElementFromHandle(window)
+                        .FindFirst(TreeScope.Descendants, uia.CreatePropertyCondition(NameProperty, args[3]));
+                    var buttons = g?.FindAll(TreeScope.Children, uia.CreateTrueCondition());
+                    for (var i = 0; buttons != null && i < buttons.get_Length(); i++)
+                    {
+                        var b = buttons.GetElement(i);
+                        if (caption == null || SameCaption(Text(b, NameProperty), caption)) { target = b; break; }
+                    }
+                }
+                else
+                {
+                    target = Find(uia, window, args[3]);
+                    if (target != null && !IsTrue(target.GetCurrentPropertyValue(IsEnabledProperty))) target = null;
+                }
+
+                var invoke = target?.GetCurrentPattern(InvokePattern) as IUIAutomationInvokePattern;
+                Console.Out.WriteLine(invoke != null ? "pressed" : "missing");
+                Console.Out.Flush();
+                if (invoke == null) return 2;
+                invoke.Invoke();
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                try { Console.Out.WriteLine("error " + ex.Message.Replace("\r", " ").Replace("\n", " ")); Console.Out.Flush(); } catch { }
+                return 3;
+            }
         }
 
         internal static double[] ReadProgressIn(IntPtr window, string control)
         {
-            return Call(uia =>
+            return Call("read " + control, uia =>
             {
                 var e = Find(uia, window, control);
                 if (e == null) return null;
@@ -343,19 +468,36 @@ namespace Supervertaler.PromptEditor.Send
         /// Runs <paramref name="call"/> on a fresh MTA thread with its own
         /// automation object, and gives up after <see cref="CallLimit"/>: the
         /// default of T then, and the stuck thread is left to end with memoQ's
-        /// answer or the process.
+        /// answer or the process. Every call is logged with its duration.
         /// </summary>
-        private static T Call<T>(Func<IUIAutomation, T> call)
+        private static T Call<T>(string what, Func<IUIAutomation, T> call)
         {
             var result = default(T);
+            string error = null;
+            var sw = Stopwatch.StartNew();
             var thread = new Thread(() =>
             {
                 try { result = call((IUIAutomation)new CUIAutomationClass()); }
-                catch (Exception) { result = default(T); }
+                catch (Exception ex) { result = default(T); error = ex.GetType().Name + ": " + ex.Message; }
             }) { IsBackground = true, Name = "Send to memoQ: UI Automation" };
             thread.SetApartmentState(ApartmentState.MTA);
             thread.Start();
-            return thread.Join(CallLimit) ? result : default(T);
+            if (!thread.Join(CallLimit))
+            {
+                SendLog.Write("UI Automation: " + what + ": NO ANSWER within " + (int)CallLimit.TotalSeconds + " s");
+                return default(T);
+            }
+            SendLog.Write("UI Automation: " + what + " = " + Show(result) + (error == null ? "" : " (" + error + ")")
+                          + ", " + sw.ElapsedMilliseconds + " ms");
+            return result;
+        }
+
+        private static string Show(object v)
+        {
+            if (v == null) return "(nothing)";
+            if (v is double[] d) return string.Join("/", d);
+            var text = v.ToString();
+            return text.Length > 80 ? text.Substring(0, 80) + "..." : text;
         }
 
         private static string Text(IUIAutomationElement e, int property) =>

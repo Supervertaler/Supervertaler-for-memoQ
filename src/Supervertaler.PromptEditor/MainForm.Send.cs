@@ -75,6 +75,7 @@ namespace Supervertaler.PromptEditor
                     + "Send now?",
                     caption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
                 if (go != DialogResult.Yes) return;
+                SendLog.Write("---- send started: " + staged + " staged; log " + SendLog.Path);
 
                 _sending = new CancellationTokenSource();
                 _sendItem.Enabled = false;
@@ -88,15 +89,19 @@ namespace Supervertaler.PromptEditor
                         try { if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(() => _status.Text = line)); }
                         catch (InvalidOperationException) { }
                     };
-                    var send = new SendToMemoQ(new UiaMemoQWindows(),
-                        () => bridge.BeginSend(SendToMemoQ.SendSeconds),
-                        t => bridge.EndSend(t),
-                        say);
-                    result = await Task.Factory.StartNew(() => send.Run(token), token,
-                        TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                    result = await Task.Factory.StartNew(() =>
+                    {
+                        // Disposed on the send's own thread: it ends a helper still holding a press.
+                        using (var windows = new UiaMemoQWindows())
+                            return new SendToMemoQ(windows,
+                                () => bridge.BeginSend(SendToMemoQ.SendSeconds),
+                                t => bridge.EndSend(t),
+                                say, log: SendLog.Write).Run(token);
+                    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
                 }
                 catch (Exception ex)
                 {
+                    SendLog.Write("unexpected error: " + ex);
                     // Run turns every expected failure into a Result; this is the unexpected.
                     result = new SendToMemoQ.Result
                     {
@@ -116,8 +121,19 @@ namespace Supervertaler.PromptEditor
                 var text = result.Message;
                 if (!string.IsNullOrEmpty(result.Details))
                     text += "\n\nmemoQ reported:\n" + (result.Details.Length > 3000 ? result.Details.Substring(0, 3000) + " …" : result.Details);
-                MessageBox.Show(this, text, caption, MessageBoxButtons.OK,
-                    result.Outcome == SendToMemoQ.Outcome.Done ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                // memoQ is in front by now (the ribbon press brings it there), and
+                // a message behind it is a message nobody reads. A topmost owner
+                // puts the box above memoQ even when Windows will not hand this
+                // window the focus.
+                var wasTopMost = TopMost;
+                try
+                {
+                    TopMost = true;
+                    Activate();
+                    MessageBox.Show(this, text, caption, MessageBoxButtons.OK,
+                        result.Outcome == SendToMemoQ.Outcome.Done ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                }
+                finally { TopMost = wasTopMost; }
             }
         }
     }

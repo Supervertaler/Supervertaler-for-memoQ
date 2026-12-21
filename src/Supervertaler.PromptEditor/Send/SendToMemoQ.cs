@@ -110,6 +110,7 @@ namespace Supervertaler.PromptEditor.Send
         private readonly Action<string> _say;
         private readonly Func<long> _nowMs;
         private readonly Action<int> _sleepMs;
+        private readonly Action<string> _log;
 
         private CancellationToken _cancel;
         private bool _reset;
@@ -118,13 +119,16 @@ namespace Supervertaler.PromptEditor.Send
         /// <param name="beginSend">Opens the plugin's send window and returns its token (POST /v1/send/begin).</param>
         /// <param name="endSend">Closes it (POST /v1/send/end); called in a finally.</param>
         /// <param name="say">Progress for the window's status line.</param>
+        /// <param name="log">Every step, for editor.log (<see cref="SendLog"/>).</param>
         internal SendToMemoQ(IMemoQWindows ui, Func<string> beginSend, Action<string> endSend, Action<string> say,
-            Func<long> nowMs = null, Action<int> sleepMs = null)
+            Func<long> nowMs = null, Action<int> sleepMs = null, Action<string> log = null)
         {
+            _log = log ?? (_ => { });
             _ui = ui;
             _beginSend = beginSend;
             _endSend = endSend;
-            _say = say ?? (_ => { });
+            var show = say ?? (_ => { });
+            _say = line => { _log(line); show(line); };
             var clock = Stopwatch.StartNew();
             _nowMs = nowMs ?? (() => clock.ElapsedMilliseconds);
             _sleepMs = sleepMs ?? (ms => Thread.Sleep(ms));
@@ -181,6 +185,7 @@ namespace Supervertaler.PromptEditor.Send
             try
             {
                 token = _beginSend();
+                _log("plugin's send window opened");
                 tabBefore = _ui.SelectedRibbonTab();
 
                 var details = ResetStatuses();
@@ -211,8 +216,8 @@ namespace Supervertaler.PromptEditor.Send
 
                 if (token != null)
                 {
-                    try { _endSend(token); }
-                    catch (Exception) { /* the window lapses by itself */ }
+                    try { _endSend(token); _log("plugin's send window closed"); }
+                    catch (Exception ex) { _log("closing the plugin's send window failed (it lapses by itself): " + ex.Message); }
                 }
             }
         }
@@ -234,6 +239,7 @@ namespace Supervertaler.PromptEditor.Send
             Require(_ui.Press(StatusDialogue, "bOK"), StatusDialogue,
                 "Supervertaler could not press OK in Change segment status.");
             _reset = true;
+            _log("OK pressed in Change segment status: statuses are being reset");
 
             return WaitForMemoQ(StatusDialogue, StepWait,
                 "memoQ did not finish changing the statuses. Nothing was pre-translated.");
@@ -262,6 +268,7 @@ namespace Supervertaler.PromptEditor.Send
             Require(_ui.Press(PreTranslateDialogue, "btnOk"), PreTranslateDialogue,
                 "Supervertaler could not press OK in Pre-translate.");
             _preTranslating = true;
+            _log("OK pressed in Pre-translate");
         }
 
         /// <summary>
@@ -306,9 +313,10 @@ namespace Supervertaler.PromptEditor.Send
                 else if (now == "")
                 {
                     // A window without a name, perhaps on its way to being one of
-                    // the above. Ten seconds, then it is something for the translator.
+                    // the above, or one UI Automation got no answer about (20 s a
+                    // question). A minute, then it is something for the translator.
                     if (unnamedSince < 0) unnamedSince = _nowMs();
-                    else if (_nowMs() - unnamedSince > 10000) StopForeign(now, "while it worked");
+                    else if (_nowMs() - unnamedSince > 60000) StopForeign(now, "while it worked");
                 }
                 else if (now != step)
                 {
@@ -336,6 +344,7 @@ namespace Supervertaler.PromptEditor.Send
                 if (_ui.SelectedRibbonTab() != RibbonTab && !_ui.SelectRibbonTab(RibbonTab))
                     Stop("Supervertaler could not show memoQ's Preparation tab. " + Undone());
 
+                _log("pressing " + what + " (attempt " + attempt + ")");
                 if (!_ui.PressRibbonButton(group, caption))
                 {
                     if (!_ui.IsRunning()) Stop("memoQ closed during the send. " + Undone());
@@ -350,13 +359,17 @@ namespace Supervertaler.PromptEditor.Send
                     Check();
                     if (!_ui.IsRunning()) Stop("memoQ closed during the send. " + Undone());
                     var now = _ui.ModalDialogue();
-                    if (now == dialogue) return;
+                    if (now == dialogue) { _log(what + " is open"); return; }
                     if (now != null && now != "") StopForeign(now, "instead of " + what);
                     Sleep(250);
                 }
 
-                if (_ui.ModalDialogue() != null)
-                    StopForeign(_ui.ModalDialogue(), "instead of " + what);
+                var last = _ui.ModalDialogue();
+                if (last == "")
+                    Stop("memoQ shows " + Title() + ", but did not answer when Supervertaler asked which window it is, "
+                         + "so the send stopped. It is left open for you. " + Undone());
+                if (last != null) StopForeign(last, "instead of " + what);
+                _log(what + " did not open within " + (int)DialogueWait.TotalSeconds + " s");
             }
             Stop("memoQ's " + what + " dialogue did not open. " + Undone());
         }
@@ -365,6 +378,7 @@ namespace Supervertaler.PromptEditor.Send
         {
             Check();
             if (ok) return;
+            _log("check failed in " + dialogue + ": " + why);
             if (!_ui.IsRunning()) Stop("memoQ closed during the send. " + Undone());
             if (_ui.ModalDialogue() != dialogue)
                 throw new CancelledInMemoQ("memoQ's dialogue was closed before Supervertaler pressed OK, so the send "
@@ -412,8 +426,11 @@ namespace Supervertaler.PromptEditor.Send
 
         private void Stop(string why) => throw new StopException(why);
 
-        private Result Finish(Outcome outcome, string message, string details = null) =>
-            new Result { Outcome = outcome, Message = message, Details = details, StatusesReset = _reset };
+        private Result Finish(Outcome outcome, string message, string details = null)
+        {
+            _log("finished: " + outcome + " - " + message + (details == null ? "" : " | memoQ reported: " + details));
+            return new Result { Outcome = outcome, Message = message, Details = details, StatusesReset = _reset };
+        }
 
         private sealed class StopException : Exception
         {
