@@ -75,6 +75,8 @@ public class FakeMemoQ : IMemoQWindows
     public bool PreNeverEnds;
     public int PreRunsMs = 20000;
     public string ForeignAfterPre;
+    public int ProgressGapMs;                 // nothing shown between OK and Progress (1.7 s live)
+    public bool NoProgress;                   // a Progress window that came and went unseen
 
     string pending; long pendingAt;
     long progressEndsAt = -1; bool progressSticks; string progressText; string afterProgress;
@@ -92,11 +94,21 @@ public class FakeMemoQ : IMemoQWindows
         if (Modal == "ProgressForm" && progressEndsAt >= 0 && Now >= progressEndsAt && !progressSticks)
         {
             Modal = afterProgress; progressEndsAt = -1;
+            Log.Add("progress-closed");
         }
     }
 
     void StartProgress(int runsMs, string warnings, string after)
     {
+        if (NoProgress) { Modal = null; progressEndsAt = -1; Log.Add("progress-closed"); return; }
+        if (ProgressGapMs > 0)
+        {
+            // memoQ's moment with nothing shown, then Progress.
+            Modal = null; pending = "ProgressForm"; pendingAt = Now + ProgressGapMs;
+            progressEndsAt = runsMs < 0 ? -1 : Now + ProgressGapMs + runsMs;
+            progressSticks = warnings != null; progressText = warnings; afterProgress = after;
+            return;
+        }
         Modal = "ProgressForm";
         progressEndsAt = runsMs < 0 ? -1 : Now + runsMs;
         progressSticks = warnings != null;
@@ -224,7 +236,7 @@ public static class SendDriver
             if (BeginThrows) throw new InvalidOperationException("The memoQ plugin did not answer the start of the send.");
             return "tok";
         };
-        Action<string> end = delegate (string token) { Ends++; EndedToken = token; };
+        Action<string> end = delegate (string token) { Ends++; EndedToken = token; fake.Log.Add("end-send"); };
         Action<string> say = delegate (string line) { fake.Log.Add("say:" + line); };
         Func<long> now = delegate { return fake.Now; };
         Action<int> sleep = delegate (int ms) { fake.Now += ms; };
@@ -414,6 +426,25 @@ Check (($says -join '|') -eq 'say:Step 1 of 4: opening Change segment status...|
 Check ($r.Reset -and (NoDash $r.Message)) 'happy path: reports the reset; no em dash in the message'
 Check ((@($r.Log | Where-Object { $_ -like 'log:*' }).Count -ge 8) -and ($r.Log -contains 'log:OK pressed in Pre-translate') -and (@($r.Log | Where-Object { $_ -like 'log:finished: Done*' }).Count -eq 1)) 'happy path: every step is logged, ending with the outcome'
 Check ($r.Fake.Now -lt 60000) "happy path: took $([int]($r.Fake.Now/1000)) s of memoQ's time with a 7 s Pre-translate dialogue"
+
+# The timing run of 21 December 2026: memoQ showed nothing for 1.7 s between
+# Pre-translate's OK and its Progress window, the send took that for the end and
+# closed the plugin's send window, and memoQ's MT requests then got errors.
+function EndAfterProgress($r) {
+    $closes = @(); for ($i = 0; $i -lt $r.Log.Count; $i++) { if ($r.Log[$i] -eq 'progress-closed') { $closes += $i } }
+    $end = [array]::IndexOf($r.Log, 'end-send')
+    return ($closes.Count -eq 2 -and $end -gt $closes[1])
+}
+$r = Send { param($f) $f.ProgressGapMs = 1700 }
+Check ($r.Outcome -eq 'Done' -and (EndAfterProgress $r)) "a 1.7 s gap before Progress: the send window stays open until Pre-translate's Progress has closed ($($r.Outcome): $($r.Message))"
+Check (@($r.Log | Where-Object { $_ -eq "log:memoQ's Progress window is up" }).Count -eq 2) 'both Progress windows are waited for, the reset and Pre-translate'
+$r = Send { param($f) $f.ProgressGapMs = 1700; $f.PreRunsMs = 600000 }
+Check ($r.Outcome -eq 'Done' -and (EndAfterProgress $r) -and $r.Fake.Now -ge 600000) "a 10-minute Pre-translate after the gap: still waited for to the end ($([int]($r.Fake.Now/1000)) s)"
+$r = Send { param($f) $f.ProgressGapMs = 1700; $f.Warnings = 'There was an error while performing machine translation on one or more segments.' }
+Check ($r.Outcome -eq 'DoneWithWarnings' -and $r.Details -like '*machine translation*' -and [array]::IndexOf($r.Log, 'ok:ProgressForm/bClose') -lt [array]::IndexOf($r.Log, 'end-send')) 'warnings after the gap: reported as warnings, Progress closed, and only then the send window'
+$r = Send { param($f) $f.NoProgress = $true }
+Check ($r.Outcome -eq 'Done' -and @($r.Log | Where-Object { $_ -like 'log:memoQ showed no Progress window for 15 s*' }).Count -eq 2) 'no Progress window seen at all: finished only after 15 quiet seconds, and logged'
+Ended $r 'no Progress window'
 
 $r = Send { param($f) $f.Warnings = 'Segment 12: no staged translation matched its tags.' }
 Check ($r.Outcome -eq 'DoneWithWarnings' -and $r.Details -like '*Segment 12*') "memoQ's warnings: read from its Progress window and shown"

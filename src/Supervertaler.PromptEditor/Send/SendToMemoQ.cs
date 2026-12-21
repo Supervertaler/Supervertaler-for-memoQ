@@ -265,8 +265,19 @@ namespace Supervertaler.PromptEditor.Send
         }
 
         /// <summary>
-        /// Until memoQ has finished what OK started: its main window enabled
-        /// again. While it works, it may still show <paramref name="step"/>
+        /// memoQ shows nothing for a moment between a dialogue's OK and its
+        /// Progress window: about 1.7 s after Pre-translate's OK in the timing run
+        /// of 21 December 2026, when the send took that moment for the end and
+        /// closed the plugin's send window while memoQ was still to ask for rows.
+        /// So "nothing open" counts as finished only once Progress has been seen,
+        /// or after this long with nothing at all (a Progress window that came
+        /// and went between two looks).
+        /// </summary>
+        internal static readonly TimeSpan QuietWait = TimeSpan.FromSeconds(15);
+
+        /// <summary>
+        /// Until memoQ has finished what OK started: its Progress window seen and
+        /// gone. While it works, it may still show <paramref name="step"/>
         /// (closing) and its Progress window. A clean run closes the Progress
         /// window by itself ("Close on finish"); one with warnings leaves it open
         /// at 100%, and then memoQ's report is read and the window closed.
@@ -276,7 +287,8 @@ namespace Supervertaler.PromptEditor.Send
         private string WaitForMemoQ(string step, TimeSpan limit, string tooLong)
         {
             var deadline = _nowMs() + (long)limit.TotalMilliseconds;
-            long fullSince = -1, unnamedSince = -1;
+            long fullSince = -1, unnamedSince = -1, quietSince = -1;
+            var progressSeen = false;
 
             while (true)
             {
@@ -284,10 +296,23 @@ namespace Supervertaler.PromptEditor.Send
                 if (!_ui.IsRunning()) Stop("memoQ closed during the send. " + Undone());
                 var now = _ui.ModalDialogue();
 
-                if (now == null) return null;
-
-                if (now == ProgressWindow)
+                if (now == null)
                 {
+                    if (progressSeen) { _log("memoQ's Progress window has closed: " + step + " finished"); return null; }
+                    if (quietSince < 0) quietSince = _nowMs();
+                    else if (_nowMs() - quietSince >= (long)QuietWait.TotalMilliseconds)
+                    {
+                        _log("memoQ showed no Progress window for " + (int)QuietWait.TotalSeconds + " s after " + step + "; taken as finished");
+                        return null;
+                    }
+                }
+                else quietSince = -1;
+
+                if (now == null) { }
+                else if (now == ProgressWindow)
+                {
+                    if (!progressSeen) _log("memoQ's Progress window is up");
+                    progressSeen = true;
                     unnamedSince = -1;
                     var p = _ui.ReadProgress(ProgressWindow, "progressBarAll");
                     var full = p != null && p[1] > 0 && p[0] >= p[1];
@@ -317,7 +342,7 @@ namespace Supervertaler.PromptEditor.Send
                 }
 
                 if (_nowMs() > deadline) Stop(tooLong);
-                Sleep(500);
+                Sleep(250);
             }
         }
 
