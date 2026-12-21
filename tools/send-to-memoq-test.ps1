@@ -115,10 +115,22 @@ public class FakeMemoQ : IMemoQWindows
     {
         if (!Running) return null;
         Update();
+        if (Modal != null && Modal == Unanswered) return "";
         return Modal;
     }
 
-    public string ModalDialogueTitle() { return Modal == null ? null : "Title of " + Modal; }
+    // memoQ 12.7's real captions (live test, 21 December 2026).
+    public string ModalDialogueTitle()
+    {
+        if (Modal == null) return null;
+        if (Modal == "ChangeSegmentStatusForm") return "Change segment status";
+        if (Modal == "PreTranslateAndStatisticsNewForm") return "Pre-translate and statistics";
+        if (Modal == "ProgressForm") return "Progress";
+        return "Title of " + Modal;
+    }
+
+    // UI Automation got no answer about this window (the first live run).
+    public string Unanswered;
     public string SelectedRibbonTab() { return Running ? Tab : null; }
     public bool SelectRibbonTab(string tab) { Event("tab:" + tab); Tab = tab; return true; }
 
@@ -416,6 +428,11 @@ Check ($r.Outcome -eq 'Done' -and (Count $r.Log 'press:rpgPreparationSegmentStat
 
 $r = Send { param($f) $f.PreOpensAfterMs = 12000 }
 Check ($r.Outcome -eq 'Done' -and (Count $r.Log 'press:rpgPreparationTranslations') -eq 1) 'a 12 s Pre-translate dialogue: waited for, never pressed twice'
+
+$r = Send { param($f) $f.Unanswered = 'ChangeSegmentStatusForm' }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*did not answer*' -and $r.Message -like '*"Change segment status"*' -and $r.Message -notlike '*another window*') 'memoQ does not answer which window it shows (first live run): says so, not "another window"'
+Check ((Count $r.Log 'ok:ChangeSegmentStatusForm/bOK') -eq 0 -and $r.Fake.Modal -eq 'ChangeSegmentStatusForm') 'and presses nothing, leaving the dialogue open'
+Ended $r 'memoQ does not answer'
 
 $r = Send { param($f) $f.StatusOpensAs = 'SomeOtherForm' }
 Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*another window*' -and $r.Message -like '*Title of SomeOtherForm*') 'wrong dialogue: stopped, and named by its title'
