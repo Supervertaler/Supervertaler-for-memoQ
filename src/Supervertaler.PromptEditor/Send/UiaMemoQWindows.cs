@@ -72,9 +72,15 @@ namespace Supervertaler.PromptEditor.Send
                 }
                 if (withWindow.Count != 1) return false;
 
-                // MainWindowHandle follows the active window, which during a
-                // modal dialogue can be the dialogue itself. The main window is
-                // the one nothing owns.
+                // Once found, the main window is kept for as long as it exists.
+                // MainWindowHandle is the first visible window nothing owns, and
+                // a dialogue memoQ opened without an owner (live run, 21
+                // December 2026: Change segment status after a posted Cancel)
+                // is one too: taken for the main window, it hid itself.
+                if (_main != IntPtr.Zero && _pid == withWindow[0].Id && IsWindow(_main)) return true;
+
+                // Otherwise the one nothing owns, from MainWindowHandle, which
+                // during a modal dialogue can be the dialogue itself.
                 var h = withWindow[0].MainWindowHandle;
                 while (true)
                 {
