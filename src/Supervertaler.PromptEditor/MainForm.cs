@@ -746,7 +746,7 @@ namespace Supervertaler.PromptEditor
             };
             _split.Panel1.Controls.Add(_tree);
             _split.Panel1.Controls.Add(_job);
-            _split.Panel2.Controls.Add(BuildChatArea(right));
+            _split.Panel2.Controls.Add(BuildChatArea(BuildMiddle(right)));
 
             var strip = new StatusStrip();
             _status = new ToolStripStatusLabel { Spring = true, TextAlign = ContentAlignment.MiddleLeft };
