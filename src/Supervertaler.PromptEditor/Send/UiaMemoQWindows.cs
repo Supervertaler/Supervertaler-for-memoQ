@@ -294,30 +294,136 @@ namespace Supervertaler.PromptEditor.Send
         }
 
         /// <summary>
-        /// Presses every element named <paramref name="name"/> in the window, in
-        /// tree order (memoQ's layout order). For WPF content (the TM selector is
-        /// one ElementHost): its links and buttons have no window and no
-        /// automation ID, and pressing them waits on nothing that opens a window.
-        /// A WPF button's press is queued by WPF itself; a link's runs at once.
+        /// Presses every element named <paramref name="name"/> in the window's
+        /// WPF content, in tree order (memoQ's layout order), through a helper
+        /// process. For the TM selector (one ElementHost): its links and buttons
+        /// have no window and no automation ID. A search of the whole form from
+        /// this process got no answer within 20 s in memoQ (live run, 21
+        /// December 2026), so the helper walks from the WPF window alone, with
+        /// limits, and reports how far it got; it is ended after 20 s. Returns
+        /// how many were pressed, 0 when none or no answer.
         /// </summary>
         internal static int PressNamedIn(IntPtr window, string name)
         {
-            return Call("press every \"" + name + "\"", uia =>
+            var what = "press every \"" + name + "\"";
+            var sw = Stopwatch.StartNew();
+            Process p;
+            try
             {
-                var found = uia.ElementFromHandle(window).FindAll(TreeScope.Descendants, uia.CreatePropertyCondition(NameProperty, name));
-                var pressed = 0;
-                for (var i = 0; found != null && i < found.get_Length(); i++)
+                var psi = new ProcessStartInfo(typeof(UiaMemoQWindows).Assembly.Location,
+                    PressArgument + " " + string.Join(" ", Array.ConvertAll(new[] { "named", window.ToInt64().ToString(), name }, Quote)))
                 {
-                    var e = found.GetElement(i);
-                    if (!IsTrue(e.GetCurrentPropertyValue(IsEnabledProperty))) continue;
-                    if (e.GetCurrentPattern(InvokePattern) is IUIAutomationInvokePattern invoke)
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                };
+                p = Process.Start(psi);
+            }
+            catch (Exception ex)
+            {
+                SendLog.Write(what + ": could not start the helper: " + ex.Message);
+                return 0;
+            }
+
+            var pressed = 0;
+            var finished = false;
+            try
+            {
+                while (true)
+                {
+                    var left = CallLimit - sw.Elapsed;
+                    if (left <= TimeSpan.Zero) break;
+                    var line = p.StandardOutput.ReadLineAsync();
+                    if (!line.Wait(left)) break;
+                    if (line.Result == null) { finished = true; break; } // the helper ended
+                    SendLog.Write(what + ": helper " + p.Id + ": " + line.Result + " (" + sw.ElapsedMilliseconds + " ms)");
+                    if (line.Result.StartsWith("pressed ", StringComparison.Ordinal))
                     {
-                        invoke.Invoke();
-                        pressed++;
+                        int.TryParse(line.Result.Substring(8), out pressed);
+                        finished = true;
+                        break;
                     }
                 }
-                return pressed;
-            });
+                if (!finished) SendLog.Write(what + ": helper " + p.Id + " gave no result within " + (int)CallLimit.TotalSeconds + " s");
+            }
+            finally { Stop(p, what, finished ? 1500 : 0); }
+            return pressed;
+        }
+
+        /// <summary>The window WPF draws an ElementHost's content in, or the window itself when there is none.</summary>
+        private static IntPtr WpfRoot(IntPtr window)
+        {
+            var found = IntPtr.Zero;
+            EnumChildWindows(window, (h, _) =>
+            {
+                if (!ClassName(h).StartsWith("HwndWrapper", StringComparison.Ordinal)) return true;
+                found = h;
+                return false;
+            }, IntPtr.Zero);
+            return found == IntPtr.Zero ? window : found;
+        }
+
+        internal const int NamedMaxElements = 600, NamedMaxDepth = 25;
+
+        /// <summary>
+        /// The helper's "named" mode: walks the control view from the WPF window,
+        /// depth first, at most <see cref="NamedMaxElements"/> elements and
+        /// <see cref="NamedMaxDepth"/> levels, printing its progress; then
+        /// presses what it found, in tree order, and prints "pressed N".
+        /// </summary>
+        private static int PressNamedMain(IUIAutomation uia, IntPtr dialogue, string name)
+        {
+            var sw = Stopwatch.StartNew();
+            var root = WpfRoot(dialogue);
+            Say("root " + ClassName(root) + " " + root.ToInt64().ToString("X"));
+            var walker = uia.get_ControlViewWalker();
+            var start = uia.ElementFromHandle(root);
+            Say("root element in " + sw.ElapsedMilliseconds + " ms");
+
+            var matches = new List<IUIAutomationElement>();
+            var stack = new Stack<KeyValuePair<IUIAutomationElement, int>>();
+            stack.Push(new KeyValuePair<IUIAutomationElement, int>(start, 0));
+            int count = 0, deepest = 0;
+            var cut = false;
+            while (stack.Count > 0)
+            {
+                var top = stack.Pop();
+                var e = top.Key;
+                count++;
+                if (top.Value > deepest) deepest = top.Value;
+                if (count % 50 == 0) Say("walked " + count + " elements, depth " + deepest + ", " + sw.ElapsedMilliseconds + " ms");
+                if (Text(e, NameProperty) == name) matches.Add(e);
+                if (count >= NamedMaxElements) { cut = true; break; }
+                if (top.Value >= NamedMaxDepth) { cut = true; continue; }
+
+                // Children pushed last first, so they come off the stack in order.
+                var children = new List<IUIAutomationElement>();
+                for (var c = walker.GetFirstChildElement(e); c != null; c = walker.GetNextSiblingElement(c))
+                    children.Add(c);
+                for (var i = children.Count - 1; i >= 0; i--)
+                    stack.Push(new KeyValuePair<IUIAutomationElement, int>(children[i], top.Value + 1));
+            }
+            Say("walked " + count + " elements, depth " + deepest + (cut ? " (limit reached)" : "") + ", "
+                + matches.Count + " named \"" + name + "\", " + sw.ElapsedMilliseconds + " ms");
+
+            var pressed = 0;
+            foreach (var e in matches)
+            {
+                if (!IsTrue(e.GetCurrentPropertyValue(IsEnabledProperty))) continue;
+                if (e.GetCurrentPattern(InvokePattern) is IUIAutomationInvokePattern invoke)
+                {
+                    invoke.Invoke();
+                    pressed++;
+                }
+            }
+            Say("pressed " + pressed);
+            return 0;
+        }
+
+        private static void Say(string line)
+        {
+            Console.Out.WriteLine(line);
+            Console.Out.Flush();
         }
 
         /// <summary>The modal window, if it is <paramref name="dialogue"/>.</summary>
@@ -522,7 +628,9 @@ namespace Supervertaler.PromptEditor.Send
         /// <summary>
         /// The helper: <c>Supervertaler.PromptEditor.exe --send-to-memoq-press
         /// ribbon &lt;main window&gt; &lt;group&gt; &lt;caption or -&gt; &lt;tab or -&gt;</c>,
-        /// <c>hwnd &lt;the control's window&gt; &lt;name&gt;</c>, or
+        /// <c>hwnd &lt;the control's window&gt; &lt;name&gt;</c>,
+        /// <c>named &lt;dialogue window&gt; &lt;UI Automation name&gt;</c> (see
+        /// <see cref="PressNamedIn"/>; prints progress lines, then "pressed N"), or
         /// <c>control &lt;dialogue window&gt; &lt;automation id&gt;</c>. Prints
         /// "pressed" or "missing", then presses, which may not return until memoQ's
         /// dialogue closes or the send ends this process. Started by Program.Main
@@ -534,6 +642,7 @@ namespace Supervertaler.PromptEditor.Send
             {
                 var uia = (IUIAutomation)new CUIAutomationClass();
                 var window = new IntPtr(long.Parse(args[2]));
+                if (args[1] == "named") return PressNamedMain(uia, window, args[3]);
                 IUIAutomationElement target = null;
                 if (args[1] == "ribbon")
                 {
@@ -905,7 +1014,9 @@ namespace Supervertaler.PromptEditor.Send
             IUIAutomationElement ElementFromHandle(IntPtr hwnd);
             void _ElementFromPoint(); void _GetFocusedElement(); void _GetRootElementBuildCache();
             void _ElementFromHandleBuildCache(); void _ElementFromPointBuildCache(); void _GetFocusedElementBuildCache();
-            void _CreateTreeWalker(); void _get_ControlViewWalker(); void _get_ContentViewWalker();
+            void _CreateTreeWalker();
+            IUIAutomationTreeWalker get_ControlViewWalker();
+            void _get_ContentViewWalker();
             IUIAutomationTreeWalker get_RawViewWalker();
             void _get_RawViewCondition(); void _get_ControlViewCondition(); void _get_ContentViewCondition();
             void _CreateCacheRequest();
@@ -941,6 +1052,9 @@ namespace Supervertaler.PromptEditor.Send
         internal interface IUIAutomationTreeWalker
         {
             IUIAutomationElement GetParentElement(IUIAutomationElement element);
+            IUIAutomationElement GetFirstChildElement(IUIAutomationElement element);
+            IUIAutomationElement GetLastChildElement(IUIAutomationElement element);
+            IUIAutomationElement GetNextSiblingElement(IUIAutomationElement element);
         }
 
         [ComImport, Guid("fb377fbe-8ea6-46d5-9c73-6499642d3059"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

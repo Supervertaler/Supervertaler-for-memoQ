@@ -369,7 +369,9 @@ namespace Supervertaler.PromptEditor.Send
 
             var pressed = _ui.PressNamed(ResourceDialogue, "Deselect all");
             if (pressed < 1)
-                StopIn(ResourceDialogue, "Supervertaler could not find \"Deselect all\" in " + what + ".");
+                StopIn(ResourceDialogue, "Supervertaler could not press \"Deselect all\" in " + what + ". To do it "
+                                         + "yourself: click both \"Deselect all\" links there and OK, cancel Pre-translate, "
+                                         + "and send again.");
             _log("Deselect all pressed " + pressed + " time(s)");
 
             // Recorded before anything else can throw: once the selector's OK

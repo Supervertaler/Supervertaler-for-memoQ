@@ -832,6 +832,14 @@ try {
     WaitFor { $sel.OkClicks -ge 1 }
     Check ($sel.OkClicks -eq 1) 'and saw exactly one click'
     Check ((Call 'PressNamedIn' @($h, 'Nothing like this')) -eq 0) 'a name that is not there presses nothing'
+    # Live run of 21 December 2026: a search of memoQ's whole selector from the
+    # editor got no answer in 20 s. The press now runs in a helper that walks
+    # from the WPF window alone, and says how far it got.
+    $log3 = Get-Content (Join-Path $env:SV_TEST_DATA 'editor.log') -ErrorAction SilentlyContinue
+    Check (@($log3 | Where-Object { $_ -like '*press every "Deselect all": helper *: root HwndWrapper*' }).Count -ge 1) 'the WPF press runs in a helper process, from the WPF window (HwndWrapper), not the whole form'
+    $walked = @($log3 | Where-Object { $_ -like '*press every "Deselect all": helper *: walked * elements, depth *named "Deselect all"*' }) | Select-Object -Last 1
+    Check ($walked -and $walked -notlike '*limit reached*') "and logs how many elements it walked, how deep, and what it found, within its limits ($walked)"
+    Check (@($log3 | Where-Object { $_ -like '*UI Automation: press every*' }).Count -eq 0) 'and no WPF press runs on the editor''s own threads any more'
     Check (Call 'PressIn' @($h, 'llSelectTMsAndCorpora')) "a WinForms LinkLabel (Pre-translate's TM link) is pressed through the helper"
     WaitFor { $sel.LinkClicks -ge 1 }
     Check ($sel.LinkClicks -eq 1) "and its link saw exactly one click ($($sel.LinkClicks))"
