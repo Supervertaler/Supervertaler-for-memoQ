@@ -276,8 +276,31 @@ namespace Supervertaler.PromptEditor.Send
             if (h == IntPtr.Zero) return false;
             var own = ControlHandle(h, control);
             if (own != IntPtr.Zero && IsButton(own)) return PostClick(h, own, control);
+            if (own != IntPtr.Zero && IsLinkLabel(own)) return ClickLinkIn(own, control);
             return StartPress(dialogue + " / " + control, ClickArgs(h, control)) != null;
         }
+
+        /// <summary>
+        /// A WinForms LinkLabel (Pre-translate's "Select TMs and LiveDocs
+        /// corpora..."), clicked by mouse messages posted to its own window: the
+        /// helper reads where the link is and posts them. Never UI Automation's
+        /// Invoke: an Invoke that opens a dialogue does not return while the
+        /// dialogue is open, and meanwhile memoQ answers no UI Automation at all
+        /// (live, 21 December 2026). memoQ's link is right-aligned in a wider
+        /// label, so the link's own rectangle decides where, not the label's.
+        /// </summary>
+        internal static bool ClickLinkIn(IntPtr link, string control)
+        {
+            if (!IsWindowEnabled(link)) { SendLog.Write(control + " is greyed out"); return false; }
+            var p = StartPressStatic("click " + control, new[] { "click", link.ToInt64().ToString(), control });
+            if (p == null) return false;
+            Stop(p, "click " + control);
+            return true;
+        }
+
+        /// <summary>A WinForms label (a LinkLabel is one), by its window class.</summary>
+        private static bool IsLinkLabel(IntPtr h) =>
+            ClassName(h).IndexOf(".STATIC.", StringComparison.OrdinalIgnoreCase) >= 0;
 
         public double[] ReadProgress(string dialogue, string control)
         {
@@ -286,24 +309,25 @@ namespace Supervertaler.PromptEditor.Send
             return h == IntPtr.Zero ? null : ReadProgressIn(h, control);
         }
 
-        public int PressNamed(string dialogue, string name)
+        public int PressNamed(string dialogue, string name, bool thenNoneTicked)
         {
             EndPress("pressing " + name);
             var h = Dialogue(dialogue);
-            return h == IntPtr.Zero ? 0 : PressNamedIn(h, name);
+            return h == IntPtr.Zero ? 0 : PressNamedIn(h, name, thenNoneTicked);
         }
 
         /// <summary>
         /// Presses every element named <paramref name="name"/> in the window's
         /// WPF content, in tree order (memoQ's layout order), through a helper
         /// process. For the TM selector (one ElementHost): its links and buttons
-        /// have no window and no automation ID. A search of the whole form from
-        /// this process got no answer within 20 s in memoQ (live run, 21
-        /// December 2026), so the helper walks from the WPF window alone, with
-        /// limits, and reports how far it got; it is ended after 20 s. Returns
-        /// how many were pressed, 0 when none or no answer.
+        /// have no window and no automation ID. memoQ's "Deselect all" is a
+        /// TextBlock inside a Hyperlink named " ", so an element that cannot be
+        /// invoked has its parent invoked (measured live, 21 December 2026).
+        /// With <paramref name="thenNoneTicked"/> every check box must read
+        /// unticked within 3 s afterwards. Returns how many were pressed: 0 when
+        /// none or no answer within 20 s, -1 when pressed but a box stayed ticked.
         /// </summary>
-        internal static int PressNamedIn(IntPtr window, string name)
+        internal static int PressNamedIn(IntPtr window, string name, bool thenNoneTicked)
         {
             var what = "press every \"" + name + "\"";
             var sw = Stopwatch.StartNew();
@@ -311,7 +335,8 @@ namespace Supervertaler.PromptEditor.Send
             try
             {
                 var psi = new ProcessStartInfo(typeof(UiaMemoQWindows).Assembly.Location,
-                    PressArgument + " " + string.Join(" ", Array.ConvertAll(new[] { "named", window.ToInt64().ToString(), name }, Quote)))
+                    PressArgument + " " + string.Join(" ", Array.ConvertAll(
+                        new[] { "named", window.ToInt64().ToString(), name, thenNoneTicked ? "unticked" : "-" }, Quote)))
                 {
                     UseShellExecute = false,
                     CreateNoWindow = true,
@@ -343,6 +368,12 @@ namespace Supervertaler.PromptEditor.Send
                         finished = true;
                         break;
                     }
+                    if (line.Result.StartsWith("still ticked ", StringComparison.Ordinal))
+                    {
+                        pressed = -1;
+                        finished = true;
+                        break;
+                    }
                 }
                 if (!finished) SendLog.Write(what + ": helper " + p.Id + " gave no result within " + (int)CallLimit.TotalSeconds + " s");
             }
@@ -366,21 +397,14 @@ namespace Supervertaler.PromptEditor.Send
         internal const int NamedMaxElements = 600, NamedMaxDepth = 25;
 
         /// <summary>
-        /// The helper's "named" mode: walks the control view from the WPF window,
-        /// depth first, at most <see cref="NamedMaxElements"/> elements and
-        /// <see cref="NamedMaxDepth"/> levels, printing its progress; then
-        /// presses what it found, in tree order, and prints "pressed N".
+        /// The raw view under <paramref name="start"/>, depth first in tree
+        /// order, at most <see cref="NamedMaxElements"/> elements and
+        /// <see cref="NamedMaxDepth"/> levels; progress every 50 elements.
         /// </summary>
-        private static int PressNamedMain(IUIAutomation uia, IntPtr dialogue, string name)
+        private static List<IUIAutomationElement> Walk(IUIAutomationTreeWalker walker, IUIAutomationElement start,
+            Func<IUIAutomationElement, bool> keep, Stopwatch sw, out string summary)
         {
-            var sw = Stopwatch.StartNew();
-            var root = WpfRoot(dialogue);
-            Say("root " + ClassName(root) + " " + root.ToInt64().ToString("X"));
-            var walker = uia.get_ControlViewWalker();
-            var start = uia.ElementFromHandle(root);
-            Say("root element in " + sw.ElapsedMilliseconds + " ms");
-
-            var matches = new List<IUIAutomationElement>();
+            var kept = new List<IUIAutomationElement>();
             var stack = new Stack<KeyValuePair<IUIAutomationElement, int>>();
             stack.Push(new KeyValuePair<IUIAutomationElement, int>(start, 0));
             int count = 0, deepest = 0;
@@ -392,7 +416,7 @@ namespace Supervertaler.PromptEditor.Send
                 count++;
                 if (top.Value > deepest) deepest = top.Value;
                 if (count % 50 == 0) Say("walked " + count + " elements, depth " + deepest + ", " + sw.ElapsedMilliseconds + " ms");
-                if (Text(e, NameProperty) == name) matches.Add(e);
+                if (keep(e)) kept.Add(e);
                 if (count >= NamedMaxElements) { cut = true; break; }
                 if (top.Value >= NamedMaxDepth) { cut = true; continue; }
 
@@ -403,21 +427,138 @@ namespace Supervertaler.PromptEditor.Send
                 for (var i = children.Count - 1; i >= 0; i--)
                     stack.Push(new KeyValuePair<IUIAutomationElement, int>(children[i], top.Value + 1));
             }
-            Say("walked " + count + " elements, depth " + deepest + (cut ? " (limit reached)" : "") + ", "
-                + matches.Count + " named \"" + name + "\", " + sw.ElapsedMilliseconds + " ms");
+            summary = "walked " + count + " elements, depth " + deepest + (cut ? " (limit reached)" : "");
+            return kept;
+        }
 
-            var pressed = 0;
+        /// <summary>
+        /// The helper's "named" mode: walks the raw view from the WPF window,
+        /// presses what it found, in tree order, and prints "pressed N"; with
+        /// <paramref name="noneTicked"/> it first reads every check box back and
+        /// prints "still ticked M of N" instead when some stay ticked.
+        /// </summary>
+        private static int PressNamedMain(IUIAutomation uia, IntPtr dialogue, string name, bool noneTicked)
+        {
+            var sw = Stopwatch.StartNew();
+            var root = WpfRoot(dialogue);
+            Say("root " + ClassName(root) + " " + root.ToInt64().ToString("X"));
+            var walker = uia.get_RawViewWalker();
+            var start = uia.ElementFromHandle(root);
+            Say("root element in " + sw.ElapsedMilliseconds + " ms");
+
+            string summary;
+            var matches = Walk(walker, start, e => Text(e, NameProperty) == name, sw, out summary);
+            Say(summary + ", " + matches.Count + " named \"" + name + "\", " + sw.ElapsedMilliseconds + " ms");
+
+            // What to invoke: the element, or else its parent (memoQ's TextBlock
+            // in a Hyperlink); each once, as a link and its text both match.
+            var targets = new List<IUIAutomationElement>();
             foreach (var e in matches)
             {
-                if (!IsTrue(e.GetCurrentPropertyValue(IsEnabledProperty))) continue;
-                if (e.GetCurrentPattern(InvokePattern) is IUIAutomationInvokePattern invoke)
+                var t = e.GetCurrentPattern(InvokePattern) is IUIAutomationInvokePattern ? e : walker.GetParentElement(e);
+                if (t == null || !(t.GetCurrentPattern(InvokePattern) is IUIAutomationInvokePattern)) continue;
+                if (!IsTrue(t.GetCurrentPropertyValue(IsEnabledProperty))) continue;
+                if (targets.Exists(x => uia.CompareElements(x, t) != 0)) continue;
+                targets.Add(t);
+            }
+            var pressed = 0;
+            foreach (var t in targets)
+            {
+                ((IUIAutomationInvokePattern)t.GetCurrentPattern(InvokePattern)).Invoke();
+                pressed++;
+            }
+            Say("invoked " + pressed + ", " + sw.ElapsedMilliseconds + " ms");
+
+            if (noneTicked && pressed > 0)
+            {
+                // memoQ unticks the boxes through its bindings: about 300 ms live.
+                int boxes = 0, ticked = -1;
+                var until = sw.ElapsedMilliseconds + 3000;
+                while (true)
                 {
-                    invoke.Invoke();
-                    pressed++;
+                    var toggles = Walk(walker, start, e => e.GetCurrentPattern(TogglePattern) != null, sw, out summary);
+                    boxes = toggles.Count;
+                    ticked = toggles.FindAll(e => Number(e.GetCurrentPropertyValue(ToggleStateProperty)) != 0).Count;
+                    if (ticked == 0 || sw.ElapsedMilliseconds > until) break;
+                    Thread.Sleep(150);
                 }
+                Say("check boxes: " + boxes + ", ticked: " + ticked + ", " + sw.ElapsedMilliseconds + " ms");
+                if (ticked != 0) { Say("still ticked " + ticked + " of " + boxes); return 0; }
             }
             Say("pressed " + pressed);
             return 0;
+        }
+
+        /// <summary>
+        /// The helper's "click" mode: clicks the link of a WinForms LinkLabel (the
+        /// window given) by posted mouse messages, at the middle of the link's own
+        /// rectangle, or of the label when no link is found.
+        /// </summary>
+        private static int ClickMain(IUIAutomation uia, IntPtr label)
+        {
+            var e = uia.ElementFromHandle(label);
+            IUIAutomationElement link = null;
+            var children = e.FindAll(TreeScope.Children, uia.CreateTrueCondition());
+            for (var i = 0; children != null && i < children.get_Length() && link == null; i++)
+                if (IsLink(children.GetElement(i))) link = children.GetElement(i);
+            if (link == null) Say("no link inside: clicking the label's middle");
+            if (!PostMouseClick(uia, link ?? e, label)) { Say("missing"); return 2; }
+            Say("pressed");
+            return 0;
+        }
+
+        /// <summary>
+        /// Posts a left click (move, down, up) at the middle of
+        /// <paramref name="target"/>, to <paramref name="owner"/> or else the
+        /// nearest window above it, in that window's own client units. memoQ is
+        /// system aware, so on a screen at another scale its pixels are not the
+        /// screen's, and UI Automation's rectangles may be in either (that
+        /// depends on this process's awareness, which its manifest fixes). So
+        /// the window's own rectangle is read through UI Automation too, and in
+        /// the window's own pixels: the two give the origin and the ratio.
+        /// Nothing waits for memoQ: it handles the click from its message loop.
+        /// </summary>
+        private static bool PostMouseClick(IUIAutomation uia, IUIAutomationElement target, IntPtr owner)
+        {
+            var r = target.GetCurrentPropertyValue(BoundingRectangleProperty) as double[];
+            if (r == null || r.Length < 4 || r[2] <= 0 || r[3] <= 0) { Say("no rectangle for the click"); return false; }
+            if (owner == IntPtr.Zero)
+            {
+                var walker = uia.get_RawViewWalker();
+                for (var e = target; e != null && owner == IntPtr.Zero; e = walker.GetParentElement(e))
+                    owner = new IntPtr((long)Number(e.GetCurrentPropertyValue(NativeWindowHandleProperty)));
+                if (owner == IntPtr.Zero) { Say("no window to click in"); return false; }
+            }
+            double px = r[0] + r[2] / 2, py = r[1] + r[3] / 2;
+
+            var w = uia.ElementFromHandle(owner).GetCurrentPropertyValue(BoundingRectangleProperty) as double[];
+            if (w == null || w.Length < 4 || w[2] <= 0) { Say("no rectangle for the window " + owner.ToInt64().ToString("X")); return false; }
+            // Everything from here in the window's own awareness, the posting
+            // too: Windows rescales a posted mouse message's coordinates when the
+            // posting thread's awareness differs from the window's (measured
+            // offline: 50,20 arrived as 62,24).
+            var before = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(owner));
+            try
+            {
+                RECT logical, client;
+                var origin = new POINT();
+                GetWindowRect(owner, out logical);
+                GetClientRect(owner, out client);
+                ClientToScreen(owner, ref origin);
+                var scale = (logical.Right - logical.Left) / w[2];
+                var x = (int)Math.Round(logical.Left + (px - w[0]) * scale - origin.X);
+                var y = (int)Math.Round(logical.Top + (py - w[1]) * scale - origin.Y);
+                Say("click at " + x + "," + y + " in " + ClassName(owner) + " " + owner.ToInt64().ToString("X")
+                    + " (client " + client.Right + "x" + client.Bottom + ", scale " + scale.ToString("0.###",
+                    System.Globalization.CultureInfo.InvariantCulture) + ")");
+                if (x < 0 || y < 0 || x >= client.Right || y >= client.Bottom) { Say("the click would land outside the window"); return false; }
+
+                var at = new IntPtr((y << 16) | (x & 0xFFFF));
+                return PostMessage(owner, WM_MOUSEMOVE, IntPtr.Zero, at)
+                       && PostMessage(owner, WM_LBUTTONDOWN, new IntPtr(MK_LBUTTON), at)
+                       && PostMessage(owner, WM_LBUTTONUP, IntPtr.Zero, at);
+            }
+            finally { if (before != IntPtr.Zero) SetThreadDpiAwarenessContext(before); }
         }
 
         private static void Say(string line)
@@ -535,7 +676,17 @@ namespace Supervertaler.PromptEditor.Send
         {
             var own = ControlHandle(window, control);
             if (own != IntPtr.Zero && IsButton(own)) return PostClick(window, own, control);
+            if (own != IntPtr.Zero && IsLinkLabel(own)) return ClickLinkIn(own, control);
             return PressThroughHelperIn(window, control);
+        }
+
+        /// <summary>The helper's ribbon click alone, for tools\send-to-memoq-test.ps1.</summary>
+        internal static bool PressRibbonIn(IntPtr window, string group, string caption)
+        {
+            var p = StartPressStatic("ribbon " + group + " / " + caption, new[] { "ribbon", window.ToInt64().ToString(), group, caption, "-" });
+            if (p == null) return false;
+            Stop(p, "test ribbon " + caption);
+            return true;
         }
 
         /// <summary>The helper's press alone, for tools\send-to-memoq-test.ps1 (memoQ's ribbon is pressed this way).</summary>
@@ -582,9 +733,20 @@ namespace Supervertaler.PromptEditor.Send
                 return null;
             }
 
-            var line = p.StandardOutput.ReadLineAsync();
-            var answered = line.Wait(CallLimit);
-            var answer = answered ? line.Result : null;
+            // Lines before the verdict say what the helper saw (where it clicked).
+            string answer = null;
+            var answered = false;
+            while (true)
+            {
+                var left = CallLimit - sw.Elapsed;
+                if (left <= TimeSpan.Zero) break;
+                var line = p.StandardOutput.ReadLineAsync();
+                if (!line.Wait(left)) break;
+                answered = true;
+                answer = line.Result;
+                if (answer == null || answer == "pressed" || answer == "missing" || answer.StartsWith("error ", StringComparison.Ordinal)) break;
+                SendLog.Write("press " + what + ": helper " + p.Id + ": " + answer);
+            }
             SendLog.Write("press " + what + ": helper " + p.Id + " said " + (answer ?? (answered ? "nothing" : "nothing within 20 s"))
                           + " after " + sw.ElapsedMilliseconds + " ms");
             if (answer == "pressed") return p;
@@ -640,9 +802,14 @@ namespace Supervertaler.PromptEditor.Send
         {
             try
             {
+                // Per-monitor aware, so UI Automation's rectangles and Windows'
+                // agree in physical pixels (memoQ on a 125% screen, the laptop at 250%).
+                try { SetProcessDpiAwarenessContext(PerMonitorAwareV2); } catch (Exception) { }
+                try { SetThreadDpiAwarenessContext(PerMonitorAwareV2); } catch (Exception) { }
                 var uia = (IUIAutomation)new CUIAutomationClass();
                 var window = new IntPtr(long.Parse(args[2]));
-                if (args[1] == "named") return PressNamedMain(uia, window, args[3]);
+                if (args[1] == "named") return PressNamedMain(uia, window, args[3], args.Length > 4 && args[4] == "unticked");
+                if (args[1] == "click") return ClickMain(uia, window);
                 IUIAutomationElement target = null;
                 if (args[1] == "ribbon")
                 {
@@ -666,6 +833,13 @@ namespace Supervertaler.PromptEditor.Send
                         var b = buttons.GetElement(i);
                         if (caption == null || SameCaption(Text(b, NameProperty), caption)) { target = b; break; }
                     }
+                    // A ribbon button opens a dialogue: a posted mouse click, never
+                    // Invoke (see ClickLinkIn). Its rectangle is read now, while
+                    // no dialogue is open and memoQ answers.
+                    if (target == null) { Say("missing"); return 2; }
+                    if (!PostMouseClick(uia, target, IntPtr.Zero)) { Say("missing"); return 2; }
+                    Say("pressed");
+                    return 0;
                 }
                 else
                 {
@@ -994,6 +1168,7 @@ namespace Supervertaler.PromptEditor.Send
             catch (Exception) { return 0; }
         }
 
+        private const int BoundingRectangleProperty = 30001, NativeWindowHandleProperty = 30020;
         private const int InvokePattern = 10000, SelectionItemPattern = 10010, TogglePattern = 10015, LegacyPattern = 10018;
         private const int NameProperty = 30005, IsEnabledProperty = 30010, AutomationIdProperty = 30011,
             ValueProperty = 30045, RangeValueProperty = 30047, RangeMaximumProperty = 30050,
@@ -1010,7 +1185,8 @@ namespace Supervertaler.PromptEditor.Send
         [ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         internal interface IUIAutomation
         {
-            void _CompareElements(); void _CompareRuntimeIds(); void _GetRootElement();
+            int CompareElements(IUIAutomationElement a, IUIAutomationElement b);
+            void _CompareRuntimeIds(); void _GetRootElement();
             IUIAutomationElement ElementFromHandle(IntPtr hwnd);
             void _ElementFromPoint(); void _GetFocusedElement(); void _GetRootElementBuildCache();
             void _ElementFromHandleBuildCache(); void _ElementFromPointBuildCache(); void _GetFocusedElementBuildCache();
@@ -1077,6 +1253,18 @@ namespace Supervertaler.PromptEditor.Send
         }
 
         // ---- Win32 ---------------------------------------------------------------
+
+        [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
+        [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+        [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hWnd, out RECT rect);
+        [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hWnd, ref POINT point);
+        [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+        [DllImport("user32.dll")] private static extern IntPtr GetWindowDpiAwarenessContext(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+        private static readonly IntPtr PerMonitorAwareV2 = new IntPtr(-4);
+        private const uint WM_MOUSEMOVE = 0x0200, WM_LBUTTONDOWN = 0x0201, WM_LBUTTONUP = 0x0202;
+        private const int MK_LBUTTON = 0x0001;
 
         private const uint GW_OWNER = 4;
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);

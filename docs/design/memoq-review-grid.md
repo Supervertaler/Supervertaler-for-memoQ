@@ -77,13 +77,29 @@ Consequences:
   window answers `WM_NULL`; a dialogue is also found when it is an unowned WinForms form
   on the main window's thread; and when none is found, editor.log lists memoQ's visible
   windows.
+- **Never open a dialogue with UI Automation's Invoke.** Measured live on 21 December
+  2026: an Invoke that opens a modal dialogue does not return while the dialogue is
+  open, and meanwhile memoQ answers no UI Automation request from any process (the
+  selector's tree took 3 s to give one element; opened by hand, 41 elements in
+  470 ms). Win32 reads and posted `BM_CLICK`s were unaffected. So the ribbon buttons
+  (Pre-translate, Change segment status) and Pre-translate's TM link
+  (`llSelectTMsAndCorpora`, a WinForms LinkLabel, right-aligned in a 240 x 17 label)
+  are clicked by posted mouse messages: a helper process reads the button's or link's
+  rectangle while no dialogue is open, converts its middle into the owning window's
+  own pixels (the window's rectangle read through UI Automation and in its own pixels
+  gives origin and ratio, so memoQ's system awareness on a 125% screen is covered),
+  and posts move, down and up from a thread in the window's own DPI awareness:
+  Windows rescales a posted mouse message's coordinates otherwise (measured offline:
+  50,20 arrived as 62,24). Nothing waits on memoQ. Pre-translate's Cancel is `bCancel`.
 - **The TM selector is WPF** (`PreTranslateTMAndCorporaSelectorForm`, one
-  ElementHost): "Deselect all" is memoQ's `LinkLabelEx` (a Hyperlink in a TextBlock)
-  and OK a WPF Button "_OK", none with an automation ID. They are pressed by UI
-  Automation name, both "Deselect all" in one press, so it is the same two presses
-  for 1 TM or 12. Pre-translate's "Select TMs and LiveDocs corpora..." is a WinForms
-  LinkLabel (`llSelectTMsAndCorpora`), pressed through its link's default action;
-  Pre-translate's Cancel is `bCancel`.
+  ElementHost), none of it with an automation ID. "Deselect all" is a TextBlock inside
+  a Hyperlink named " " (memoQ's `LinkLabelEx`), so the Hyperlink above it is invoked;
+  OK is a WPF Button "_OK", whose Invoke WPF queues and which closes the dialogue.
+  Invoke is safe here because neither opens a dialogue. A helper walks the raw view
+  from the WPF window (at most 600 elements, 25 levels), presses both "Deselect all"
+  in one go (the same two presses for 1 TM or 12), then reads every check box back
+  and presses OK only when none is ticked; the count is then read back as exactly
+  "TMs: 0, LiveDocs corpora: 0".
 - **Ranges are kept for later**, for translators who also confirm in memoQ as they
   go or who work on documents others have reviewed. The mechanics are proven below.
 - **Edits made in memoQ must not be lost.** Before sending, any row whose memoQ

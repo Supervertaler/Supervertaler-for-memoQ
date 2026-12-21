@@ -75,6 +75,7 @@ public class FakeMemoQ : IMemoQWindows
     public int DeselectLinks = 2;              // TMs and corpora
     public int DeselectWorksTimes = 99;        // then "Deselect all" is not found
     public bool DeselectIgnored;               // OK, but the count stays
+    public bool DeselectLeavesTicked;          // pressed, but a check box stays ticked
     bool deselectPressed;
     public string FailSelect;
     public string UserClosesOn;
@@ -241,9 +242,10 @@ public class FakeMemoQ : IMemoQWindows
         return true;
     }
 
-    public int PressNamed(string dialogue, string name)
+    public int PressNamed(string dialogue, string name, bool thenNoneTicked)
     {
         Event("named:" + name);
+        if (name == "Deselect all" && thenNoneTicked != true) return 0; // the send must ask for the tick check
         if (!Running) return 0;
         Update();
         if (Modal != dialogue) return 0;
@@ -251,6 +253,7 @@ public class FakeMemoQ : IMemoQWindows
         {
             if (DeselectWorksTimes <= 0) return 0;
             DeselectWorksTimes--;
+            if (DeselectLeavesTicked) return -1;
             deselectPressed = true;
             return DeselectLinks;
         }
@@ -396,10 +399,27 @@ using System.Threading;
 using System.Windows.Forms;
 using System.Windows.Forms.Integration;
 
+// memoQ's ribbon is one DevExpress window whose buttons are drawn; this
+// stands in for a button: a window that counts the mouse messages it gets.
+public class ClickCounter : Control
+{
+    public int Downs, Ups, X = -1, Y = -1;
+    protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (e.Button == MouseButtons.Left) Downs++; }
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (e.Button != MouseButtons.Left) return;
+        Ups++; X = e.X; Y = e.Y;
+    }
+}
+
 public class OffScreenSelector : Form
 {
     public int TmDeselects, CorporaDeselects, OkClicks, LinkClicks;
     public IntPtr Hwnd;
+    public bool LeaveTicked;
+    public System.Windows.Controls.CheckBox Tm1, Tm2, Corpus1;
+    public ClickCounter RibbonButton, OtherButton;
 
     protected override bool ShowWithoutActivation { get { return true; } }
     protected override CreateParams CreateParams
@@ -416,20 +436,50 @@ public class OffScreenSelector : Form
         Location = new System.Drawing.Point(-32000, -32000);
         Size = new System.Drawing.Size(500, 300);
 
-        var link = new LinkLabel { Name = "llSelectTMsAndCorpora", Text = "Select TMs and LiveDocs corpora...", Left = 5, Top = 5, Width = 300 };
+        // memoQ's: right-aligned in a wider label (TextAlign TopRight, 240 x 17).
+        var link = new LinkLabel { Name = "llSelectTMsAndCorpora", Text = "Select TMs and LiveDocs corpora...", Left = 5, Top = 5,
+            Width = 360, Height = 17, AutoSize = false, TextAlign = System.Drawing.ContentAlignment.TopRight };
         link.LinkClicked += delegate { LinkClicks++; };
         Controls.Add(link);
 
+        var group = new Panel { Name = "rpgTest", AccessibleName = "rpgTest", Left = 5, Top = 245, Width = 300, Height = 40 };
+        OtherButton = new ClickCounter { AccessibleName = "Other", Left = 0, Top = 0, Width = 100, Height = 40 };
+        RibbonButton = new ClickCounter { AccessibleName = "Pre-translate", Left = 120, Top = 0, Width = 100, Height = 40 };
+        group.Controls.Add(OtherButton);
+        group.Controls.Add(RibbonButton);
+        Controls.Add(group);
+
+        Tm1 = new System.Windows.Controls.CheckBox { Content = "TEST-TM", IsChecked = true };
+        Tm2 = new System.Windows.Controls.CheckBox { Content = "OTHER-TM", IsChecked = true };
+        Corpus1 = new System.Windows.Controls.CheckBox { Content = "Corpus", IsChecked = true };
         var panel = new System.Windows.Controls.StackPanel();
         panel.Children.Add(LinkText("Select all", delegate { }));
-        panel.Children.Add(LinkText("Deselect all", delegate { TmDeselects++; }));
+        // memoQ's shape (live, 21 December 2026): a Hyperlink named " " holding
+        // a TextBlock "Deselect all", which itself cannot be invoked.
+        panel.Children.Add(MemoQLink("Deselect all", delegate { TmDeselects++; if (!LeaveTicked) { Tm1.IsChecked = false; Tm2.IsChecked = false; } }));
+        panel.Children.Add(Tm1);
+        panel.Children.Add(Tm2);
         panel.Children.Add(LinkText("Select all", delegate { }));
-        panel.Children.Add(LinkText("Deselect all", delegate { CorporaDeselects++; }));
+        panel.Children.Add(LinkText("Deselect all", delegate { CorporaDeselects++; Corpus1.IsChecked = false; }));
+        panel.Children.Add(Corpus1);
         var ok = new System.Windows.Controls.Button { Content = "_OK" };
         ok.Click += delegate { OkClicks++; };
         panel.Children.Add(ok);
         Controls.Add(new ElementHost { Name = "elementHost", Left = 5, Top = 40, Width = 400, Height = 200, Child = panel });
     }
+
+    static System.Windows.Controls.TextBlock MemoQLink(string text, System.Windows.RoutedEventHandler click)
+    {
+        var inner = new System.Windows.Controls.TextBlock { Text = text, Name = "lnkTextBlock" };
+        var h = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.InlineUIContainer(inner));
+        System.Windows.Automation.AutomationProperties.SetName(h, " ");
+        h.Click += click;
+        var t = new System.Windows.Controls.TextBlock();
+        t.Inlines.Add(h);
+        return t;
+    }
+
+    public void Retick() { BeginInvoke(new Action(delegate { Tm1.IsChecked = true; Tm2.IsChecked = true; Corpus1.IsChecked = true; })); }
 
     static System.Windows.Controls.TextBlock LinkText(string text, System.Windows.RoutedEventHandler click)
     {
@@ -704,6 +754,11 @@ Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*Deselect all*' -and $r.M
 Check ((Count $r.Log 'ok:ChangeSegmentStatusForm/bOK') -eq 0 -and $r.Fake.Modal -eq 'PreTranslateTMAndCorporaSelectorForm') 'and the TM selection is left open, no status touched'
 Ended $r 'Deselect all not found'
 
+$r = Send { param($f) $f.SavedTmCount = 'TMs: 12, LiveDocs corpora: 0'; $f.DeselectLeavesTicked = $true }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*stayed ticked*' -and $r.Message -like '*Nothing was changed*' -and -not $r.Reset) "Deselect all pressed but a box stays ticked: stopped before OK and any reset ($($r.Message))"
+Check ((Count $r.Log 'named:OK') -eq 0 -and $r.Fake.Modal -eq 'PreTranslateTMAndCorporaSelectorForm') 'and OK is not pressed: the TM selection is left open'
+Ended $r 'a box stays ticked'
+
 $r = Send { param($f) $f.SavedTmCount = 'TMs: 12, LiveDocs corpora: 0'; $f.SelectorOpensAfterMs = -1 }
 Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*did not open*' -and $r.Message -like '*Nothing was changed*' -and (Count $r.Log 'ok:ChangeSegmentStatusForm/bOK') -eq 0) 'the TM selection never opens: stopped before any reset'
 Check ($r.Fake.Modal -eq 'PreTranslateAndStatisticsNewForm') 'and Pre-translate is left open'
@@ -825,13 +880,24 @@ try {
     function Call($name, $a) { return $uiaT.GetMethod($name, $S).Invoke($null, $a) }
     function WaitFor($cond) { $d = [DateTime]::Now.AddSeconds(5); while (-not (& $cond) -and [DateTime]::Now -lt $d) { Start-Sleep -Milliseconds 50 } }
     Check ((Call 'ControlName' @($h)) -eq 'PreTranslateTMAndCorporaSelectorForm') 'the TM selection is named through Windows'
-    Check ((Call 'PressNamedIn' @($h, 'Deselect all')) -eq 2) 'both WPF "Deselect all" links are found and pressed'
+    Check ((Call 'PressNamedIn' @($h, 'Deselect all', $true)) -eq 2) 'both WPF "Deselect all" links are found and pressed (memoQ''s TextBlock in a Hyperlink, by its parent), and every box then reads unticked'
     WaitFor { $sel.TmDeselects -ge 1 -and $sel.CorporaDeselects -ge 1 }
     Check ($sel.TmDeselects -eq 1 -and $sel.CorporaDeselects -eq 1) "each exactly once: TMs and corpora (TMs $($sel.TmDeselects), corpora $($sel.CorporaDeselects))"
-    Check ((Call 'PressNamedIn' @($h, 'OK')) -eq 1) 'the WPF "_OK" button is found by its name OK and pressed'
+    $log3 = Get-Content (Join-Path $env:SV_TEST_DATA 'editor.log') -ErrorAction SilentlyContinue
+    $boxes = @($log3 | Where-Object { $_ -like '*press every "Deselect all": helper *: check boxes: *' }) | Select-Object -Last 1
+    Check ($boxes -like '*check boxes: 3, ticked: 0*') "the helper read the three check boxes back, none ticked ($boxes)"
+    $sel.LeaveTicked = $true
+    $sel.Retick()
+    Start-Sleep -Milliseconds 300
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Check ((Call 'PressNamedIn' @($h, 'Deselect all', $true)) -eq -1) "when a box stays ticked after Deselect all, the press says so (-1), after $($sw.ElapsedMilliseconds) ms"
+    $log3 = Get-Content (Join-Path $env:SV_TEST_DATA 'editor.log') -ErrorAction SilentlyContinue
+    Check (@($log3 | Where-Object { $_ -like '*helper *: still ticked 2 of 3*' }).Count -ge 1) 'and the log names how many stayed ticked'
+    $sel.LeaveTicked = $false
+    Check ((Call 'PressNamedIn' @($h, 'OK', $false)) -eq 1) 'the WPF "_OK" button is found by its name OK and pressed'
     WaitFor { $sel.OkClicks -ge 1 }
     Check ($sel.OkClicks -eq 1) 'and saw exactly one click'
-    Check ((Call 'PressNamedIn' @($h, 'Nothing like this')) -eq 0) 'a name that is not there presses nothing'
+    Check ((Call 'PressNamedIn' @($h, 'Nothing like this', $false)) -eq 0) 'a name that is not there presses nothing'
     # Live run of 21 December 2026: a search of memoQ's whole selector from the
     # editor got no answer in 20 s. The press now runs in a helper that walks
     # from the WPF window alone, and says how far it got.
@@ -840,9 +906,27 @@ try {
     $walked = @($log3 | Where-Object { $_ -like '*press every "Deselect all": helper *: walked * elements, depth *named "Deselect all"*' }) | Select-Object -Last 1
     Check ($walked -and $walked -notlike '*limit reached*') "and logs how many elements it walked, how deep, and what it found, within its limits ($walked)"
     Check (@($log3 | Where-Object { $_ -like '*UI Automation: press every*' }).Count -eq 0) 'and no WPF press runs on the editor''s own threads any more'
-    Check (Call 'PressIn' @($h, 'llSelectTMsAndCorpora')) "a WinForms LinkLabel (Pre-translate's TM link) is pressed through the helper"
+    # Live, 21 December 2026: an Invoke that opens a dialogue never returns
+    # while it is open, and memoQ then answers no UI Automation. So the link and
+    # the ribbon get posted mouse messages, at the link's own rectangle (memoQ's
+    # is right-aligned), converted to the window's own pixels.
+    Check (Call 'PressIn' @($h, 'llSelectTMsAndCorpora')) "a WinForms LinkLabel (Pre-translate's TM link) is clicked by posted mouse messages"
     WaitFor { $sel.LinkClicks -ge 1 }
-    Check ($sel.LinkClicks -eq 1) "and its link saw exactly one click ($($sel.LinkClicks))"
+    Check ($sel.LinkClicks -eq 1) "and its link saw exactly one click, although it is right-aligned ($($sel.LinkClicks))"
+    $log3 = Get-Content (Join-Path $env:SV_TEST_DATA 'editor.log') -ErrorAction SilentlyContinue
+    $at = @($log3 | Where-Object { $_ -like '*press click llSelectTMsAndCorpora: helper *: click at *' }) | Select-Object -Last 1
+    Check ($at -ne $null) "the helper logs where it clicked ($at)"
+
+    Check (Call 'PressRibbonIn' @($h, 'rpgTest', 'Pre-translate')) 'a ribbon button is clicked by posted mouse messages, not Invoke'
+    WaitFor { $sel.RibbonButton.Ups -ge 1 }
+    $rb = $sel.RibbonButton
+    Check ($rb.Downs -eq 1 -and $rb.Ups -eq 1 -and $sel.OtherButton.Downs -eq 0) "exactly one down and up, on that button only (down $($rb.Downs), up $($rb.Ups), other $($sel.OtherButton.Downs))"
+    Check ([Math]::Abs($rb.X - $rb.Width / 2) -le 2 -and [Math]::Abs($rb.Y - $rb.Height / 2) -le 2) "at its middle in its own pixels, whatever this screen's scale ($($rb.X),$($rb.Y) in $($rb.Width)x$($rb.Height))"
+    Check (-not (Call 'PressRibbonIn' @($h, 'rpgTest', 'No such button'))) 'a ribbon button that is not there is not clicked'
+    $log3 = Get-Content (Join-Path $env:SV_TEST_DATA 'editor.log') -ErrorAction SilentlyContinue
+    $where = @($log3 | Where-Object { $_ -like '*ribbon rpgTest / Pre-translate: helper *: click at *scale*' }) | Select-Object -Last 1
+    Check ($where -ne $null) "and the log says where, in which window, at which scale ($where)"
+
     Check ($sel.Location.X -le -30000) 'the selector test window stayed off screen'
 }
 finally {

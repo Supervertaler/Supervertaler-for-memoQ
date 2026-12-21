@@ -61,8 +61,10 @@ namespace Supervertaler.PromptEditor.Send
         /// <paramref name="name"/>, in the order memoQ lays them out, and returns
         /// how many were pressed. For memoQ's WPF dialogues, whose links and
         /// buttons have no automation ID (the TM selector: "Deselect all", "OK").
+        /// With <paramref name="thenNoneTicked"/>, every check box in the dialogue
+        /// must then read unticked: -1 when one stays ticked.
         /// </summary>
-        int PressNamed(string dialogue, string name);
+        int PressNamed(string dialogue, string name, bool thenNoneTicked);
 
         /// <summary>
         /// memoQ's main window answers a message within 2 s: its window thread
@@ -367,7 +369,11 @@ namespace Supervertaler.PromptEditor.Send
             }
             _log(what + " is open");
 
-            var pressed = _ui.PressNamed(ResourceDialogue, "Deselect all");
+            var pressed = _ui.PressNamed(ResourceDialogue, "Deselect all", true);
+            if (pressed == -1)
+                StopIn(ResourceDialogue, "Supervertaler pressed \"Deselect all\" in " + what + ", but some TMs or LiveDocs "
+                                         + "corpora stayed ticked. To finish it yourself: untick them there and click OK, "
+                                         + "cancel Pre-translate, and send again.");
             if (pressed < 1)
                 StopIn(ResourceDialogue, "Supervertaler could not press \"Deselect all\" in " + what + ". To do it "
                                          + "yourself: click both \"Deselect all\" links there and OK, cancel Pre-translate, "
@@ -376,7 +382,7 @@ namespace Supervertaler.PromptEditor.Send
 
             // Recorded before anything else can throw: once the selector's OK
             // went in, memoQ may keep the new choice for the project.
-            var ok = _ui.PressNamed(ResourceDialogue, "OK");
+            var ok = _ui.PressNamed(ResourceDialogue, "OK", false);
             if (ok > 0) _selectorConfirmed = true;
             if (ok != 1)
                 StopIn(ResourceDialogue, "Supervertaler could not press OK in " + what + ".");
