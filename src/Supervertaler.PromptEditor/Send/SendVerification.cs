@@ -37,7 +37,6 @@ namespace Supervertaler.PromptEditor.Send
         [DataContract]
         public sealed class Row
         {
-            [DataMember(Name = "number")] public int Number { get; set; }
             [DataMember(Name = "partId")] public string PartId { get; set; }
             [DataMember(Name = "sentence")] public int? Sentence { get; set; }
             [DataMember(Name = "source")] public string Source { get; set; }
@@ -56,6 +55,30 @@ namespace Supervertaler.PromptEditor.Send
 
             /// <summary>Every row that did not land, for a report window; null when all landed.</summary>
             public string Details;
+
+            /// <summary>"1 of 4 staged translations did not land:"; null when all landed.</summary>
+            public string NotLandedHead;
+        }
+
+        /// <summary>
+        /// The message at the end of a send. When rows did not land, a message
+        /// that begins <paramref name="doneText"/> ("the staged translations are
+        /// in the document") must not say so: it then begins "Sent to memoQ.
+        /// Pre-translate finished, but 1 of 4 staged translations did not
+        /// land:", the list follows, and the rest of the send's message after
+        /// it. Otherwise the check's sentence is added after the message.
+        /// </summary>
+        public static string Compose(string sendMessage, string doneText, Report check)
+        {
+            sendMessage = sendMessage ?? "";
+            if (check == null) return sendMessage;
+            if (check.NotLandedHead == null || string.IsNullOrEmpty(doneText) || !sendMessage.StartsWith(doneText, StringComparison.Ordinal))
+                return sendMessage + "\n\n" + check.Summary;
+
+            var rest = sendMessage.Substring(doneText.Length).Trim();
+            var list = check.Summary.Substring(check.NotLandedHead.Length);
+            return "Sent to memoQ. Pre-translate finished, but " + check.NotLandedHead + list
+                   + (rest.Length > 0 ? "\n\n" + rest : "");
         }
 
         public static readonly TimeSpan Longest = TimeSpan.FromSeconds(30);
@@ -125,8 +148,8 @@ namespace Supervertaler.PromptEditor.Send
 
             var missing = a.Staged - a.Landed;
             var rows = a.Rows ?? new Row[0];
-            var head = a.Landed + " of " + a.Staged + " staged translations are in memoQ. "
-                       + missing + " did not land:";
+            var head = missing + " of " + a.Staged + " staged translations did not land:";
+            r.NotLandedHead = head;
             var sb = new StringBuilder(head);
             foreach (var row in rows.Take(ListedInMessage)) sb.Append("\n").Append(Line(row));
             if (missing > Math.Min(rows.Length, ListedInMessage))
@@ -143,7 +166,8 @@ namespace Supervertaler.PromptEditor.Send
 
         private static string Name(Answer a) => string.IsNullOrEmpty(a.Document) ? "the document" : "\"" + a.Document + "\"";
 
+        // By its opening words, not a number: the live link cannot number memoQ's rows reliably.
         private static string Line(Row row) =>
-            "• Row " + row.Number + " (\"" + row.Source + "\"): " + row.Explanation;
+            "• \"" + row.Source + "\": " + row.Explanation;
     }
 }

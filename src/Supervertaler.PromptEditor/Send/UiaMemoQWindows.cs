@@ -59,9 +59,30 @@ namespace Supervertaler.PromptEditor.Send
 
         public bool IsRunning()
         {
+            // Once found, the main window is kept for as long as it exists.
+            // MainWindowHandle is the first visible window nothing owns, and
+            // a dialogue memoQ opened without an owner (live run, 21
+            // December 2026: Change segment status after a posted Cancel)
+            // is one too: taken for the main window, it hid itself.
+            var found = FindMain(out var pid, _pid, _main);
+            if (found == IntPtr.Zero) return false;
+            _main = found;
+            _pid = pid;
+            return true;
+        }
+
+        /// <summary>
+        /// memoQ's main window, when exactly one memoQ with a window runs:
+        /// <paramref name="known"/> while it still exists in that process, else
+        /// the window nothing owns above MainWindowHandle, which during a modal
+        /// dialogue can be the dialogue itself. Zero when none, or several.
+        /// </summary>
+        internal static IntPtr FindMain(out int pid, int knownPid = 0, IntPtr known = default(IntPtr))
+        {
+            pid = 0;
             Process[] all;
             try { all = Process.GetProcessesByName("MemoQ"); }
-            catch (Exception) { return false; }
+            catch (Exception) { return IntPtr.Zero; }
             try
             {
                 var withWindow = new List<Process>();
@@ -70,17 +91,10 @@ namespace Supervertaler.PromptEditor.Send
                     try { if (!p.HasExited && p.MainWindowHandle != IntPtr.Zero) withWindow.Add(p); }
                     catch (Exception) { }
                 }
-                if (withWindow.Count != 1) return false;
+                if (withWindow.Count != 1) return IntPtr.Zero;
+                pid = withWindow[0].Id;
+                if (known != IntPtr.Zero && knownPid == pid && IsWindow(known)) return known;
 
-                // Once found, the main window is kept for as long as it exists.
-                // MainWindowHandle is the first visible window nothing owns, and
-                // a dialogue memoQ opened without an owner (live run, 21
-                // December 2026: Change segment status after a posted Cancel)
-                // is one too: taken for the main window, it hid itself.
-                if (_main != IntPtr.Zero && _pid == withWindow[0].Id && IsWindow(_main)) return true;
-
-                // Otherwise the one nothing owns, from MainWindowHandle, which
-                // during a modal dialogue can be the dialogue itself.
                 var h = withWindow[0].MainWindowHandle;
                 while (true)
                 {
@@ -88,14 +102,26 @@ namespace Supervertaler.PromptEditor.Send
                     if (owner == IntPtr.Zero) break;
                     h = owner;
                 }
-                _main = h;
-                _pid = withWindow[0].Id;
-                return IsWindow(_main);
+                return IsWindow(h) ? h : IntPtr.Zero;
             }
             finally
             {
                 foreach (var p in all) p.Dispose();
             }
+        }
+
+        /// <summary>
+        /// Brings memoQ's main window to the front, restored if minimised.
+        /// Windows allows it only to the process the user is working in, so
+        /// call it straight after the user has answered one of this window's
+        /// dialogues. False when memoQ was not found or Windows refused.
+        /// </summary>
+        internal static bool BringMemoQForward()
+        {
+            var main = FindMain(out _);
+            if (main == IntPtr.Zero) return false;
+            if (IsIconic(main)) ShowWindow(main, SW_RESTORE);
+            return SetForegroundWindow(main);
         }
 
         /// <summary>The class of a standard Windows dialogue, such as a message box.</summary>
@@ -1348,6 +1374,10 @@ namespace Supervertaler.PromptEditor.Send
         private const uint MEM_COMMIT = 0x1000, MEM_RESERVE = 0x2000, MEM_RELEASE = 0x8000, PAGE_READWRITE = 0x04;
         [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hWnd, uint cmd);
         [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+        [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+        private const int SW_RESTORE = 9;
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
         [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hWnd);
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out int processId);

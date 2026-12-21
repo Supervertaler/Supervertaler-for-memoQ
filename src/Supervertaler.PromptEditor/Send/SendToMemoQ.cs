@@ -124,6 +124,9 @@ namespace Supervertaler.PromptEditor.Send
 
         internal enum Outcome { Done, DoneWithWarnings, Stopped, Cancelled }
 
+        /// <summary>How a finished send's message begins; replaced when the check finds rows that did not land.</summary>
+        public const string DoneText = "Sent to memoQ. Pre-translate finished, and the staged translations are in the document.";
+
         internal sealed class Result
         {
             public Outcome Outcome;
@@ -238,7 +241,7 @@ namespace Supervertaler.PromptEditor.Send
 
                 var remembered = _resourcesDeselected ? " " + NoTmsNow : "";
                 return details == null
-                    ? Finish(Outcome.Done, "Sent to memoQ. Pre-translate finished, and the staged translations are in the document." + remembered)
+                    ? Finish(Outcome.Done, DoneText + remembered)
                     : Finish(Outcome.DoneWithWarnings, "Sent to memoQ, but memoQ reported warnings (shown below). "
                                                        + "Check the rows it names." + remembered, details);
             }

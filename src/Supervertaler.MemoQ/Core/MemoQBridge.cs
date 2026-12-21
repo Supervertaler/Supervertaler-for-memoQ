@@ -1207,7 +1207,7 @@ namespace Supervertaler.MemoQ.Core
             body.QuietMs = r.LastUpdateUtc == DateTime.MinValue ? -1 : (long)(DateTime.UtcNow - r.LastUpdateUtc).TotalMilliseconds;
             body.Rows = r.NotLanded.Select(x => new SendVerifyRowBody
             {
-                Number = x.Number, PartId = x.PartId, Sentence = x.Sentence == 0 ? (int?)null : x.Sentence,
+                PartId = x.PartId, Sentence = x.Sentence == 0 ? (int?)null : x.Sentence,
                 Source = x.Source, Reason = x.Reason, Explanation = x.Explanation
             }).ToArray();
             body.Ms = sw.ElapsedMilliseconds;
@@ -3079,7 +3079,6 @@ namespace Supervertaler.MemoQ.Core
         [DataContract]
         internal class SendVerifyRowBody
         {
-            [DataMember(Name = "number")] public int Number { get; set; }
             [DataMember(Name = "partId")] public string PartId { get; set; }
             [DataMember(Name = "sentence", EmitDefaultValue = false)] public int? Sentence { get; set; }
             [DataMember(Name = "source")] public string Source { get; set; }

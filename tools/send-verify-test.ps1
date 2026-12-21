@@ -119,22 +119,63 @@ $r = Verify $token
 $v = Json $r
 Check 'verify answers' ($r.Status -eq 200) $r.Body
 Check '14 staged rows, 8 in memoQ (1-6, 12, and the first half of 14)' ($v.staged -eq 14 -and $v.landed -eq 8) $r.Body
-function ReasonOf([int]$number) { return (@($v.rows | Where-Object { $_.number -eq $number }) | Select-Object -First 1).reason }
+function ReasonOf([int]$n) { return (@($v.rows | Where-Object { $_.partId -eq "mQ-default-v-$n" }) | Select-Object -First 1).reason }
 Check 'row 7: delivered, empty in memoQ' ((ReasonOf 7) -eq 'empty') $r.Body
 Check 'row 8: delivered, other text in memoQ' ((ReasonOf 8) -eq 'differs') $r.Body
 Check 'row 9: not delivered for its tags' ((ReasonOf 9) -eq 'tags') $r.Body
 Check 'row 10: asked about, nothing delivered' ((ReasonOf 10) -eq 'not_delivered') $r.Body
 Check 'row 11: memoQ did not ask during the send' ((ReasonOf 11) -eq 'not_asked') $r.Body
 $half = @($v.rows | Where-Object { $_.partId -eq 'mQ-default-v-14' })
-Check 'the split paragraph: only its second row is listed, as sentence 2, numbered 15' ($half.Count -eq 1 -and $half[0].sentence -eq 2 -and $half[0].number -eq 15 -and $half[0].reason -eq 'differs') $r.Body
+Check 'the split paragraph: only its second row is listed, as sentence 2' ($half.Count -eq 1 -and $half[0].sentence -eq 2 -and $half[0].reason -eq 'differs') $r.Body
+Check 'no row numbers: the live view cannot number memoQ''s rows' (-not $r.Body.Contains('"number"')) $r.Body
 Check 'nothing else is listed' (@($v.rows).Count -eq 6) $r.Body
 Check 'the document is named, and the live link''s quiet time is given' ($v.document -eq $NAME -and $v.quietMs -ge 0) $r.Body
 $texts = (@($v.rows) | ForEach-Object { $_.explanation }) -join ' '
 Check 'explanations in plain English, no em dash' ($texts.Length -gt 0 -and -not $texts.Contains([string][char]0x2014)) $texts
 
-Write-Host '--- when it cannot be checked'
+Write-Host '--- a row split by a line-break tag (12 grid rows, 13 paragraphs in the live view)'
+# memoQ's grid row 3 has a line-break tag; the live view sends it as two
+# paragraphs, so every partId after it is one higher than memoQ's row number.
+function Grid([int]$n) { if ($n -eq 3) { return 'The steering<inline_tag id="0"/>arrangement turns the front wheels.' } return Src $n }
+function SplitCase([string]$target3, [string]$target4, [bool]$askRow3, [string]$staged3) {
+    ClearAll
+    ToolConnected $true
+    Stage @(1..12 | ForEach-Object { , @((Grid $_), $(if ($_ -eq 3) { $staged3 } else { Tgt $_ })) }) | Out-Null
+    Request @(1..12 | ForEach-Object { , @((Id $_), (Grid $_)) })
+    CursorIn 'mQ-default-v-1'
+    Upsert @(Part 'mQ-default-v-1' (Src 1) '')
+    $tok = BeginSend
+    # During the send: row 12 is locked, so memoQ does not ask for it.
+    $asked = @(1..11 | Where-Object { $askRow3 -or $_ -ne 3 })
+    Request @($asked | ForEach-Object { , @((Id $_), (Grid $_)) })
+    foreach ($n in $asked) { if ($n -ne 3) { Delivered (Id $n) (Tgt $n) } else { Delivered (Id 3) $staged3 } }
+    $parts = @()
+    foreach ($n in 1..2) { $parts += Part "mQ-default-v-$n" (Src $n) (Tgt $n) }
+    $parts += Part 'mQ-default-v-3' 'The steering' $target3
+    $parts += Part 'mQ-default-v-4' 'arrangement turns the front wheels.' $target4
+    foreach ($n in 4..11) { $parts += Part "mQ-default-v-$($n + 1)" (Src $n) (Tgt $n) }
+    $parts += Part 'mQ-default-v-13' (Src 12) ''
+    Upsert $parts
+    return (Verify $tok).Body
+}
+$body = SplitCase 'De stuur' 'inrichting draait de voorwielen.' $true 'De stuur<inline_tag id="0"/>inrichting draait de voorwielen.'
+$v = $body | ConvertFrom-Json
+Check 'the split row is counted and found landed: 12 staged, 11 in memoQ' ($v.staged -eq 12 -and $v.landed -eq 11) $body
+$locked = @($v.rows)
+Check 'grid row 12 (partId -13) is the one listed, not asked during the send' ($locked.Count -eq 1 -and $locked[0].partId -eq 'mQ-default-v-13' -and $locked[0].reason -eq 'not_asked') $body
+Check 'and it is named by its words, with no number that could say "row 13"' ($locked[0].source -eq (Src 12) -and -not $body.Contains('"number"')) $body
+$body = SplitCase 'De stuurinrichting draait de voorwielen.' '' $true 'De stuurinrichting draait de voorwielen.'
+$v = $body | ConvertFrom-Json
+Check 'staged without the tag, all in the first paragraph: found landed' ($v.staged -eq 12 -and $v.landed -eq 11) $body
+$body = SplitCase '' '' $false 'De stuur<inline_tag id="0"/>inrichting draait de voorwielen.'
+$v = $body | ConvertFrom-Json
+$split = @($v.rows | Where-Object { $_.partId -eq 'mQ-default-v-3' })
+Check 'the split row not landed: listed once, by both halves of its words, with its reason' ($v.landed -eq 10 -and $split.Count -eq 1 -and $split[0].source -eq 'The steering arrangement turns the front wheels.' -and $split[0].reason -eq 'not_asked') $body
+
+Write-Host '--- when it cannot be checked\'
 $r = Verify 'not-the-token'
 Check 'another token: refused' ($r.Status -eq 404) $r.Body
+$token = BeginSend
 ClearLive
 ToolConnected $false
 $v = Json (Verify $token)

@@ -147,9 +147,8 @@ namespace Supervertaler.PromptEditor
                     if (IsDisposed) return;
                 }
 
-                _status.Text = result.Message;
-                var text = result.Message;
-                if (check != null) text += "\n\n" + check.Summary;
+                var text = SendVerification.Compose(result.Message, SendToMemoQ.DoneText, check);
+                _status.Text = text.Split('\n')[0];
                 if (!string.IsNullOrEmpty(result.Details))
                     text += "\n\nmemoQ reported:\n" + (result.Details.Length > 3000 ? result.Details.Substring(0, 3000) + " …" : result.Details);
                 // memoQ is in front by now (the ribbon press brings it there), and
@@ -170,6 +169,14 @@ namespace Supervertaler.PromptEditor
                             report.ShowDialog(this);
                 }
                 finally { TopMost = wasTopMost; }
+
+                // memoQ back in front once the message is answered. Whether this
+                // window may take the front while memoQ has it depends on Windows'
+                // timing rules, so after the check's wait it began to (live run,
+                // 21 December) and stayed in front; straight after the user's OK
+                // it is this window's to hand on, which works every time.
+                if (result.Outcome == SendToMemoQ.Outcome.Done || result.Outcome == SendToMemoQ.Outcome.DoneWithWarnings)
+                    SendLog.Write(UiaMemoQWindows.BringMemoQForward() ? "memoQ brought to the front" : "memoQ could not be brought to the front");
             }
         }
     }

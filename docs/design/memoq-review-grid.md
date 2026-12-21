@@ -553,7 +553,15 @@ Each step ships on its own and is useful alone; later steps build on earlier one
    `differs` (changed since, or memoQ kept its own match). Companion-only route
    `GET /v1/send/verify?token=`; `Send\SendVerification` looks every 0.5 s until
    all have landed, or the live link has been quiet 3 s and two looks agree, at
-   most 30 s, logging each look (the lag measurement). Linear in the document,
+   most 30 s, logging each look (the lag measurement).
+   Rows are named by their opening words, never numbered: the live view's
+   paragraphs are not memoQ's rows (a line-break tag makes one row two
+   paragraphs; the first live run said "Row 13" in a 12-row document), and memoQ
+   gives a plugin no document-wide position (SegmentIndex is within a batch).
+   A staged row no paragraph holds is looked for across up to three paragraph
+   breaks, compared without spaces. After the message, the companion brings
+   memoQ to the front itself (`UiaMemoQWindows.BringMemoQForward`).
+   Linear in the document,
    tested at 10,000 rows (`tools/send-verify-test.ps1`), except that
    `LiveRows.Build` scans every row sharing a paragraph position's first six
    characters: 5,000 rows that all begin alike take about 0.12 s.

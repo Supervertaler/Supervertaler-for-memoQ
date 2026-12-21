@@ -58,7 +58,7 @@ public class FakeVerify
             QuietMs = look[1], Ms = 3, Truncated = n < missing,
             Rows = Enumerable.Range(1, n).Select(i => new SendVerification.Row
             {
-                Number = i * 3, Source = "Sentence " + i, Reason = "not_asked",
+                Source = "Sentence " + i, Reason = "not_asked",
                 Explanation = "memoQ did not ask for this row during the send. It may be locked, or left out of Pre-translate."
             }).ToArray()
         };
@@ -98,7 +98,7 @@ Write-Host '--- some never land'
 $f = Fake 10 @(@(7, 0), @(7, 1200), @(7, 3100))
 $r = $f.Run()
 Check ($f.Reads -eq 3 -and $r.Landed -eq 7) 'stops once the live link has been quiet for 3 s and two looks agree' "reads $($f.Reads)"
-Check ($r.Summary.StartsWith('7 of 10 staged translations are in memoQ. 3 did not land:') -and $r.Summary.Contains('Row 3 ("Sentence 1"): memoQ did not ask')) 'names the rows and why' $r.Summary
+Check ($r.Summary.StartsWith('3 of 10 staged translations did not land:') -and $r.Summary.Contains([string][char]0x2022 + ' "Sentence 1": memoQ did not ask') -and -not $r.Summary.Contains('Row ')) 'names the rows and why' $r.Summary
 Check ($null -ne $r.Details -and (Clean $r.Summary) -and (Clean $r.Details)) 'a details text too, no em dash anywhere'
 $f = Fake 10 @(@(7, 5000), @(7, 5000))
 $r = $f.Run()
@@ -107,6 +107,27 @@ $f = Fake 10 @(, @(7, 0))
 $r = $f.Run()
 Check ($f.Now -ge 30000 -and $f.Now -le 30500 -and $r.Landed -eq 7 -and @($f.Log | Where-Object { $_ -like '*stopped waiting after*' }).Count -eq 1) 'never quiet: stops after 30 s, and says so in the log' "waited $($f.Now)"
 Check ($f.Reads -le 62) 'at most two looks a second' "reads $($f.Reads)"
+
+Write-Host '--- the message at the end of the send'
+$done = [string]$editor.GetType('Supervertaler.PromptEditor.Send.SendToMemoQ').GetField('DoneText').GetValue($null)
+$note = 'TMs and LiveDocs corpora are now deselected in Pre-translate for this project.'
+$f = Fake 4 @(, @(3, 9000)); $f.Looks[0] = [int[]]@(3, 9000)
+$partial = $f.Run()
+$m = [Supervertaler.PromptEditor.Send.SendVerification]::Compose("$done $note", $done, $partial)
+$mLines = @($m -split "`n")
+Check ($mLines[0] -eq 'Sent to memoQ. Pre-translate finished, but 1 of 4 staged translations did not land:') 'one did not land: the first line says so, not that the translations are in the document' $mLines[0]
+Check (-not $m.Contains('are in the document') -and $mLines[1].StartsWith([string][char]0x2022 + ' "Sentence 1"')) 'the row follows, and nothing claims they all landed' $m
+Check ($m.EndsWith("`n`n$note")) 'the rest of the send''s message (the TM note) is kept, after the list' $m
+Check (Clean $m) 'no em dash'
+$f = Fake 4 @(, @(4, 9000)); $all = $f.Run()
+$m = [Supervertaler.PromptEditor.Send.SendVerification]::Compose($done, $done, $all)
+Check ($m -eq "$done`n`nAll 4 staged translations are in memoQ.") 'all landed: the usual line stays, with the count after it' $m
+$f = Fake 4 @(, @(4, 0)); $f.Problem = 'the Supervertaler preview tool is not connected to memoQ'; $none = $f.Run()
+$m = [Supervertaler.PromptEditor.Send.SendVerification]::Compose($done, $done, $none)
+Check ($m.StartsWith("$done`n`nSupervertaler could not check")) 'not checked: the usual line, then why the check was not possible' $m
+$m = [Supervertaler.PromptEditor.Send.SendVerification]::Compose('Sent to memoQ, but memoQ reported warnings (shown below).', $done, $partial)
+Check ($m.StartsWith('Sent to memoQ, but memoQ reported warnings (shown below).') -and $m.Contains('1 of 4 staged translations did not land:')) 'another message: kept, the check added after it' $m
+Check ([Supervertaler.PromptEditor.Send.SendVerification]::Compose($done, $done, $null) -eq $done) 'no check: the message as it was'
 
 Write-Host '--- many did not land'
 $f = Fake 500 @(, @(480, 9000))
