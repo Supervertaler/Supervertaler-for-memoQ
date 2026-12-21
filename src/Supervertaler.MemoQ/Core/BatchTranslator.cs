@@ -181,6 +181,26 @@ namespace Supervertaler.MemoQ.Core
             // LookupOriginDetector for why it fails that way round.
             if (context.General.BridgeMode && origin != LookupOrigin.Grid)
             {
+                // During a Send to memoQ (SendInProgress), most rows have nothing
+                // staged on purpose: the companion window resets the whole
+                // document and Pre-translates it, and checks afterwards which
+                // rows landed. An error per row there turned every send into
+                // "finished with some warnings" and kept memoQ's Progress
+                // window open. So: no result at all. A null entry, never an
+                // empty translation (see below): memoQ 12.7's MTManagerBase.Lookup
+                // turns a null result into no hit, exactly as it does an errored
+                // one - the row keeps its text - but adds no warning.
+                if (SendInProgress.Active)
+                {
+                    foreach (var i in pending)
+                        results[i] = null;
+
+                    PluginLog.Write($"batch: bridge mode during a Send to memoQ - captured {pending.Count} segment(s), "
+                        + "none staged, given no result (no error), so memoQ leaves those targets untouched");
+                    LogRows(results, servedFromStaging, copied, context.General, captured: pending.Count);
+                    return results;
+                }
+
                 // An ERROR for each, not an empty translation.
                 //
                 // This returned Segment.Empty until 2026-09-20, and memoQ does
@@ -405,7 +425,10 @@ namespace Supervertaler.MemoQ.Core
             // Context is gathered once for the whole chunk. Terminology is the
             // union of every segment's matches; recalled pairs are keyed on the
             // chunk's text so the examples suit what is actually being translated.
-            var joined = string.Join(" ", chunk.Select(s => s.PlainText));
+            // TagBridge.ToTermText, not PlainText: memoQ turns a soft return or a
+            // tab in a Word file into a tag, and PlainText glues the words
+            // around it together, so the term between them was never sent.
+            var joined = string.Join(" ", chunk.Select(TagBridge.ToTermText));
 
             // Only termbases ticked AI reach the model: that tick is the
             // translator's decision about what leaves the machine, separate from

@@ -201,7 +201,7 @@ namespace Supervertaler.MemoQ
             // MT plugin its terminology, so we are the terminology source.
             TermIndex.UseLanguages(context.SourceLangCode, context.TargetLangCode);
             var ownTerms = context.GlossaryForModel(
-                TermIndex.FindForModel(TermbaseSelection.CurrentProject, bundle.Source.PlainText));
+                TermIndex.FindForModel(TermbaseSelection.CurrentProject, TagBridge.ToTermText(bundle.Source)));
             context.WarnIfPromptFacesTheWrongWay();
 
             // A selected library prompt wins over the typed instructions; the

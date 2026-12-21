@@ -474,8 +474,13 @@ namespace Supervertaler.MemoQ.Core
         /// <summary>Records the pair both ways round; false if it was already known.</summary>
         private static bool Remember(HashSet<string> seen, string source, string target)
         {
-            var forward = source.Trim().ToLowerInvariant() + "\0" + target.Trim().ToLowerInvariant();
-            var backward = target.Trim().ToLowerInvariant() + "\0" + source.Trim().ToLowerInvariant();
+            // Cleaned as a write is, so a row stored before writes were cleaned -
+            // with a line break or a double space in it - still counts as the
+            // same term, which is also how the matcher sees it.
+            var s = TermText.Clean(source).ToLowerInvariant();
+            var t = TermText.Clean(target).ToLowerInvariant();
+            var forward = s + "\0" + t;
+            var backward = t + "\0" + s;
             if (seen.Contains(forward) || seen.Contains(backward)) return false;
             seen.Add(forward);
             return true;

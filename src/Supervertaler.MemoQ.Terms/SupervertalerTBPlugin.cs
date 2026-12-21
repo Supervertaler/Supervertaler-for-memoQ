@@ -253,35 +253,36 @@ namespace Supervertaler.MemoQ
                 // the second of two documents.
                 TermIndex.UseLanguages(_sourceLangName, _targetLangName);
 
-                var matches = TermIndex.Find(SupervertalerTBPluginDirector.CurrentProject, plain);
+                // Matched in memoQ's formatted coordinates, with a tag between
+                // two words counting as a space (TagBridge.ToTermText): memoQ's
+                // Word filter turns a soft return or a tab into a tag, and
+                // PlainText drops it, gluing the words together.
+                var matches = TermIndex.Find(SupervertalerTBPluginDirector.CurrentProject, TagBridge.ToTermText(segment));
                 if (matches.Count == 0) return new TerminologyResult[0];
 
                 var results = new List<TerminologyResult>(matches.Count);
 
                 // The exclusive end of the segment in formatted coordinates —
                 // the hard bound no span may cross.
-                var formattedEnd = segment.FormattedTextPosFromPlain(plain.Length, false);
+                var formattedEnd = segment.Length;
 
                 foreach (var m in matches)
                 {
-                    // TermIndex works in plain-text offsets; memoQ addresses the
-                    // segment in its own coordinates, which differ whenever the
-                    // segment carries inline tags.
+                    // The offsets are memoQ's own positions already: the text
+                    // was built one character per formatted position, tags
+                    // included. A match starts and ends on a real character
+                    // (TermIndex never maps to a tag), so a formatting tag at the
+                    // edge of a term stays outside the highlight, and one between
+                    // its words is covered.
                     //
-                    // The "+ 1" on the length is EuroTermBank's convention
-                    // (decompiled from MemoQ.EuroTermBank.ETBSession.Lookup), but
-                    // it belongs on the LAST CHARACTER's position, not on the
-                    // exclusive end. Mapping the exclusive end and then adding one
-                    // put the span one position past the segment whenever a term
-                    // ended exactly at the segment's end — harmless most of the
-                    // time, but on a row with tracked changes memoQ converts every
-                    // span through convertToChangeTrackedPos, which throws
+                    // The span must end at the last character, never one past
+                    // it: on a row with tracked changes memoQ converts every span
+                    // through convertToChangeTrackedPos, which throws
                     // ArgumentOutOfRangeException("pos") instead of clamping, and
                     // the user gets an "Error processing terminology results"
                     // dialog mid-job.
-                    var start = segment.FormattedTextPosFromPlain(m.Start, false);
-                    var lastChar = segment.FormattedTextPosFromPlain(m.Start + m.Length - 1, false);
-                    var length = lastChar - start + 1;
+                    var start = m.Start;
+                    var length = m.Length;
 
                     // Belt and braces: whatever the mapping did, never hand memoQ
                     // a span that leaves the segment.

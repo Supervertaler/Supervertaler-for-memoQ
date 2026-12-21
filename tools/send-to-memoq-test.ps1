@@ -1,0 +1,697 @@
+# Send to memoQ, the companion window's button (docs/design/memoq-review-grid.md, step 2).
+#
+# Three parts, none of which drives memoQ:
+#   1. SendChecks: the facts and files that must be right before memoQ is touched.
+#   2. SendToMemoQ, the sequencer, against a scripted fake memoQ on a fake clock:
+#      the happy path, memoQ's warnings, and every way a send can stop
+#      (dialogue never appears, wrong dialogue, memoQ closed, cancelled in memoQ
+#      or from the window, a check failing with the dialogue left open...).
+#      In every one, the plugin's send window must be closed again.
+#   3. UiaMemoQWindows, the real UI Automation code, against a test window of
+#      this script's own: off screen, never activated, not in the taskbar. This
+#      proves the hand-declared COM interfaces, not memoQ's control names.
+#
+# Run through tools\run-harness.ps1 only.
+# ASCII only: Windows PowerShell 5.1 misreads a file without a byte order mark.
+$ErrorActionPreference = 'Stop'
+if (-not $env:SUPERVERTALER_HARNESS) { Write-Host 'Run this through tools\run-harness.ps1, never directly.'; exit 2 }
+
+$EditorExe = (Resolve-Path "$PSScriptRoot\..\src\Supervertaler.PromptEditor\bin\Release\Supervertaler.PromptEditor.exe").Path
+Add-Type -AssemblyName System.Windows.Forms
+$editor = [Reflection.Assembly]::LoadFrom($EditorExe)
+
+# Add-Type takes a reference only as a .dll path, so the fake below compiles
+# against a copy, and its reference is answered at run time with the editor
+# already loaded.
+$RefCopy = Join-Path $env:SV_TEST_DATA 'Supervertaler.PromptEditor.dll'
+Copy-Item $EditorExe $RefCopy -Force
+[AppDomain]::CurrentDomain.add_AssemblyResolve([ResolveEventHandler]{
+    param($s, $e)
+    if ($e.Name -like 'Supervertaler.PromptEditor,*') { return $editor }
+    return $null
+})
+
+$fails = 0
+function Check($ok, $what) {
+    if ($ok) { Write-Host "PASS  $what" } else { Write-Host "FAIL  $what"; $script:fails++ }
+}
+
+$fakeCs = @'
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Threading;
+using System.Windows.Forms;
+using Supervertaler.PromptEditor.Send;
+
+// A memoQ that does what the REA session saw memoQ do, on a clock that only
+// moves when the sequencer sleeps.
+public class FakeMemoQ : IMemoQWindows
+{
+    public long Now;
+    public List<string> Log = new List<string>();
+    public bool Running = true;
+    public string Modal;
+    public string Tab = "rpEdit";
+    public HashSet<string> Selected = new HashSet<string>();
+
+    // scenario
+    public int StatusOpensAfterMs = 600;      // -1: never
+    public string StatusOpensAs = "ChangeSegmentStatusForm";
+    public int PreOpensAfterMs = 7000;        // big documents: 6-8 s
+    public string PreOpensAs = "PreTranslateAndStatisticsNewForm";
+    public int IgnorePresses;
+    public string ButtonMissing;
+    public bool UseMT = true;
+    public bool? Fragments = false;
+    public string TmCount = "TMs: 0, LiveDocs corpora: 0";
+    public string FailSelect;
+    public string UserClosesOn;
+    public string CloseMemoQOn;
+    public string CancelEvent;
+    public CancellationTokenSource Cancel;
+    public string StatusWarnings;
+    public string Warnings;
+    public bool PreNeverEnds;
+    public int PreRunsMs = 20000;
+    public string ForeignAfterPre;
+    public int ProgressGapMs;                 // nothing shown between OK and Progress (1.7 s live)
+    public bool NoProgress;                   // a Progress window that came and went unseen
+
+    string pending; long pendingAt;
+    long progressEndsAt = -1; bool progressSticks; string progressText; string afterProgress;
+
+    void Event(string e)
+    {
+        Log.Add(e);
+        if (e == CloseMemoQOn) { Running = false; Modal = null; }
+        if (Cancel != null && e == CancelEvent) Cancel.Cancel();
+    }
+
+    void Update()
+    {
+        if (pending != null && Now >= pendingAt) { Modal = pending; pending = null; }
+        if (Modal == "ProgressForm" && progressEndsAt >= 0 && Now >= progressEndsAt && !progressSticks)
+        {
+            Modal = afterProgress; progressEndsAt = -1;
+            Log.Add("progress-closed");
+        }
+    }
+
+    void StartProgress(int runsMs, string warnings, string after)
+    {
+        if (NoProgress) { Modal = null; progressEndsAt = -1; Log.Add("progress-closed"); return; }
+        if (ProgressGapMs > 0)
+        {
+            // memoQ's moment with nothing shown, then Progress.
+            Modal = null; pending = "ProgressForm"; pendingAt = Now + ProgressGapMs;
+            progressEndsAt = runsMs < 0 ? -1 : Now + ProgressGapMs + runsMs;
+            progressSticks = warnings != null; progressText = warnings; afterProgress = after;
+            return;
+        }
+        Modal = "ProgressForm";
+        progressEndsAt = runsMs < 0 ? -1 : Now + runsMs;
+        progressSticks = warnings != null;
+        progressText = warnings;
+        afterProgress = after;
+    }
+
+    public void LeaveProgressOpen(string text)
+    {
+        Modal = "ProgressForm"; progressEndsAt = Now; progressSticks = true; progressText = text;
+    }
+
+    public bool IsRunning() { return Running; }
+
+    public string ModalDialogue()
+    {
+        if (!Running) return null;
+        Update();
+        if (Modal != null && Modal == Unanswered) return "";
+        return Modal;
+    }
+
+    // memoQ 12.7's real captions (live test, 21 December 2026).
+    public string ModalDialogueTitle()
+    {
+        if (Modal == null) return null;
+        if (Modal == "ChangeSegmentStatusForm") return "Change segment status";
+        if (Modal == "PreTranslateAndStatisticsNewForm") return "Pre-translate and statistics";
+        if (Modal == "ProgressForm") return "Progress";
+        return "Title of " + Modal;
+    }
+
+    // UI Automation got no answer about this window (the first live run).
+    public string Unanswered;
+    public string SelectedRibbonTab() { return Running ? Tab : null; }
+    public bool SelectRibbonTab(string tab) { Event("tab:" + tab); Tab = tab; return true; }
+
+    public bool PressRibbonButton(string group, string caption)
+    {
+        Event("press:" + group);
+        if (!Running || group == ButtonMissing) return false;
+        if (Tab != "rpPreparation") return false; // only the shown tab's buttons exist
+        if (IgnorePresses > 0) { IgnorePresses--; return true; }
+        if (group == "rpgPreparationSegmentStatus")
+        {
+            if (caption != "Change Segment Status") return false;
+            if (StatusOpensAfterMs >= 0) { pending = StatusOpensAs; pendingAt = Now + StatusOpensAfterMs; }
+        }
+        else if (group == "rpgPreparationTranslations")
+        {
+            if (caption != null) return false;
+            if (PreOpensAfterMs >= 0) { pending = PreOpensAs; pendingAt = Now + PreOpensAfterMs; }
+        }
+        return true;
+    }
+
+    public bool SelectOption(string dialogue, string control)
+    {
+        Event("select:" + control);
+        if (!Running) return false;
+        Update();
+        if (Modal != dialogue) return false;
+        if (control == UserClosesOn) { Modal = null; return false; }
+        if (control == FailSelect) return false;
+        Selected.Add(control);
+        return true;
+    }
+
+    public bool? IsOn(string dialogue, string control)
+    {
+        Event("ison:" + control);
+        if (!Running || Modal != dialogue) return null;
+        if (control == "cbUseMT") return UseMT;
+        if (control == "cbFragmentSearch") return Fragments;
+        return Selected.Contains(control);
+    }
+
+    public string ReadText(string dialogue, string control)
+    {
+        Event("read:" + control);
+        if (!Running || Modal != dialogue) return null;
+        if (control == "lbTMsAndCorporaCount") return TmCount;
+        if (control == "rtbMain") return progressText;
+        return null;
+    }
+
+    public bool Press(string dialogue, string control)
+    {
+        Log.Add("ok:" + dialogue + "/" + control);
+        if (Cancel != null && "ok:" + dialogue + "/" + control == CancelEvent) Cancel.Cancel();
+        if (!Running) return false;
+        Update();
+        if (Modal != dialogue) return false;
+        if (dialogue == "ChangeSegmentStatusForm" && control == "bOK") StartProgress(3000, StatusWarnings, null);
+        else if (dialogue == "PreTranslateAndStatisticsNewForm" && control == "btnOk")
+            StartProgress(PreNeverEnds ? -1 : PreRunsMs, Warnings, ForeignAfterPre);
+        else if (dialogue == "ProgressForm" && control == "bClose") { Modal = null; progressEndsAt = -1; }
+        else if (control == "bCancel") Modal = null;
+        if ("ok:" + dialogue + "/" + control == CloseMemoQOn) { Running = false; Modal = null; } // the press went through, then memoQ went
+        return true;
+    }
+
+    public double[] ReadProgress(string dialogue, string control)
+    {
+        if (!Running || Modal != dialogue) return null;
+        bool done = progressEndsAt >= 0 && Now >= progressEndsAt;
+        return new double[] { done ? 100 : 40, 100 };
+    }
+}
+
+public static class SendDriver
+{
+    public static int Begins, Ends;
+    public static string EndedToken;
+    public static bool BeginThrows;
+
+    // Outcome, Message, Details, StatusesReset
+    public static string[] Run(Assembly editor, FakeMemoQ fake, CancellationTokenSource cts)
+    {
+        Begins = 0; Ends = 0; EndedToken = null;
+        Type t = editor.GetType("Supervertaler.PromptEditor.Send.SendToMemoQ", true);
+        Func<string> begin = delegate
+        {
+            Begins++;
+            if (BeginThrows) throw new InvalidOperationException("The memoQ plugin did not answer the start of the send.");
+            return "tok";
+        };
+        Action<string> end = delegate (string token) { Ends++; EndedToken = token; fake.Log.Add("end-send"); };
+        Action<string> say = delegate (string line) { fake.Log.Add("say:" + line); };
+        Func<long> now = delegate { return fake.Now; };
+        Action<int> sleep = delegate (int ms) { fake.Now += ms; };
+        Action<string> log = delegate (string line) { fake.Log.Add("log:" + line); };
+        object send = Activator.CreateInstance(t, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public, null,
+            new object[] { fake, begin, end, say, now, sleep, log }, null);
+        if (cts == null) cts = new CancellationTokenSource();
+        object result = t.GetMethod("Run", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
+            .Invoke(send, new object[] { cts.Token });
+        Type rt = result.GetType();
+        return new string[]
+        {
+            rt.GetField("Outcome").GetValue(result).ToString(),
+            (string)rt.GetField("Message").GetValue(result),
+            (string)rt.GetField("Details").GetValue(result),
+            rt.GetField("StatusesReset").GetValue(result).ToString()
+        };
+    }
+}
+
+'@
+
+# The test window for parts 3 and 4: memoQ's control kinds under memoQ-style
+# names. Part 4 runs it in a process of its own, as memoQ is.
+$dialogueCs = @'
+using System;
+using System.Threading;
+using System.Windows.Forms;
+
+// The test window: memoQ's control kinds under memoQ-style names.
+public class OffScreenDialogue : Form
+{
+    public int OkClicks;
+    public IntPtr Hwnd;
+    public CheckBox Ticked, Unticked;
+    public RadioButton RadioA, RadioB;
+
+    protected override bool ShowWithoutActivation { get { return true; } }
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams p = base.CreateParams;
+            p.ExStyle |= 0x08000000 | 0x00000080; // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+            return p;
+        }
+    }
+
+    public OffScreenDialogue()
+    {
+        Name = "TestDialogueForm";
+        Text = "Send to memoQ test window";
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+        Location = new System.Drawing.Point(-32000, -32000);
+        Size = new System.Drawing.Size(400, 300);
+        var box = new GroupBox { Name = "gbScope", Left = 5, Top = 5, Width = 200, Height = 80 };
+        RadioA = new RadioButton { Name = "rbAllDocuments", Text = "All", Left = 5, Top = 15, Checked = true };
+        RadioB = new RadioButton { Name = "rbActiveDoc", Text = "Active document", Left = 5, Top = 40 };
+        box.Controls.Add(RadioA); box.Controls.Add(RadioB);
+        Ticked = new CheckBox { Name = "cbUseMT", Text = "Use MT", Left = 5, Top = 90, Checked = true };
+        Unticked = new CheckBox { Name = "cbFragmentSearch", Text = "Fragments", Left = 5, Top = 115 };
+        var label = new Label { Name = "lbTMsAndCorporaCount", Text = "TMs: 0, LiveDocs corpora: 0", Left = 5, Top = 140, Width = 250 };
+        var rtb = new RichTextBox { Name = "rtbMain", Text = "Segment 12: tag missing.", Left = 5, Top = 165, Width = 250, Height = 40 };
+        var bar = new ProgressBar { Name = "progressBarAll", Left = 5, Top = 210, Width = 200, Maximum = 100, Value = 100 };
+        var ok = new Button { Name = "bOK", Text = "OK", Left = 250, Top = 230 };
+        ok.Click += delegate { OkClicks++; };
+        Controls.AddRange(new Control[] { box, Ticked, Unticked, label, rtb, bar, ok });
+    }
+
+    public static OffScreenDialogue ShowOnOwnThread()
+    {
+        OffScreenDialogue form = null;
+        var ready = new ManualResetEventSlim(false);
+        var thread = new Thread(delegate ()
+        {
+            form = new OffScreenDialogue();
+            form.Shown += delegate { form.Hwnd = form.Handle; ready.Set(); };
+            Application.Run(form);
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.IsBackground = true;
+        thread.Start();
+        ready.Wait(10000);
+        return form;
+    }
+
+    public void CloseFromAnyThread() { BeginInvoke(new Action(Close)); }
+}
+'@
+Add-Type -ReferencedAssemblies @($RefCopy, 'System.Windows.Forms', 'System.Drawing') -TypeDefinition ($fakeCs + "`n" + ($dialogueCs -replace '(?m)^using [^;]+;\s*$', ''))
+
+$S = [Reflection.BindingFlags]'Static,NonPublic,Public'
+$I = [Reflection.BindingFlags]'Instance,NonPublic,Public'
+$checksT = $editor.GetType('Supervertaler.PromptEditor.Send.SendChecks', $true)
+$factsT = $editor.GetType('Supervertaler.PromptEditor.Send.SendChecks+Facts', $true)
+
+# ---- 1. SendChecks ------------------------------------------------------------
+Write-Host '--- 1. checks before memoQ is touched'
+$guid = '5746af75-7e66-432b-8662-3b8631548f5a'
+$prefsGood = '<Preferences><PreTransMT>true</PreTransMT><PreTransFragments>false</PreTransFragments>' +
+    '<PreTransLockPretranslated>false</PreTransLockPretranslated><PreTransSegmentsToConfirm>0</PreTransSegmentsToConfirm></Preferences>'
+function ProjectXml($plugins) {
+    $p = ($plugins | ForEach-Object { "<MTPluginLanguagePair><PluginId>$_</PluginId><TargetLangCode>nl</TargetLangCode></MTPluginLanguagePair>" }) -join ''
+    return "<ProjectPreferencesStore><Preferences><Item><Key><guid>$guid</guid></Key><Value><ProjectPreferences>" +
+        "<PreTransSelectedMTPlugins><Plugins>$p</Plugins></PreTransSelectedMTPlugins></ProjectPreferences></Value></Item></Preferences></ProjectPreferencesStore>"
+}
+function Problems($prefs, $project, $projectGuid = "{$($guid.ToUpper())}", $current = $true, $bridge = $true, $staged = 5) {
+    $f = [Activator]::CreateInstance($factsT, $true)
+    $factsT.GetField('PreferencesXml').SetValue($f, $prefs)
+    $factsT.GetField('ProjectPreferencesXml').SetValue($f, $project)
+    $factsT.GetField('ProjectGuid').SetValue($f, $projectGuid)
+    $factsT.GetField('ProjectIsCurrent').SetValue($f, $current)
+    $factsT.GetField('BridgeMode').SetValue($f, $bridge)
+    $factsT.GetField('Staged').SetValue($f, $staged)
+    return @($checksT.GetMethod('Problems', $S).Invoke($null, @($f)))
+}
+function Has($list, $text) { return [bool]($list | Where-Object { $_ -like "*$text*" }) }
+
+$p = Problems $prefsGood (ProjectXml @('Supervertaler'))
+Check ($p.Count -eq 0) "all in order: may send (GUID in braces and capitals still matches) [$($p -join ' | ')]"
+$p = Problems $prefsGood (ProjectXml @('Supervertaler')) -bridge $false
+Check ((Has $p 'switched off') -and $p.Count -eq 1) 'bridge mode off: refused'
+$p = Problems $prefsGood (ProjectXml @('Supervertaler')) -staged 0
+Check (Has $p 'Nothing is staged') 'nothing staged: refused'
+$p = Problems $prefsGood (ProjectXml @('Supervertaler')) -current $false
+Check (Has $p 'which project is open') 'project from an earlier memoQ session: refused'
+$p = Problems $prefsGood (ProjectXml @('Supervertaler')) -projectGuid $null
+Check (Has $p 'which project is open') 'project unknown: refused'
+$p = Problems $null (ProjectXml @('Supervertaler'))
+Check (Has $p 'could not be read') 'Preferences.xml unreadable: refused'
+$p = Problems '<Preferences><broken' (ProjectXml @('Supervertaler'))
+Check (Has $p 'could not be read') 'Preferences.xml malformed: refused'
+foreach ($case in @(
+    @('PreTransMT', 'false', 'Use machine translation'),
+    @('PreTransLockPretranslated', 'true', 'lock'),
+    @('PreTransSegmentsToConfirm', '2', 'confirm rows'),
+    @('PreTransFragments', 'true', 'fragment'))) {
+    $bad = $prefsGood -replace "<$($case[0])>[^<]*<", "<$($case[0])>$($case[1])<"
+    Check (Has (Problems $bad (ProjectXml @('Supervertaler'))) $case[2]) "$($case[0]) = $($case[1]): refused"
+    $missing = $prefsGood -replace "<$($case[0])>[^<]*</$($case[0])>", ''
+    Check ((Problems $missing (ProjectXml @('Supervertaler'))).Count -gt 0) "$($case[0]) missing from the file: refused"
+}
+$p = Problems $prefsGood (ProjectXml @('Supervertaler', 'DeepL'))
+Check (Has $p 'Another MT service') 'another MT engine selected too: refused, and named'
+$p = Problems $prefsGood (ProjectXml @('DeepL'))
+Check ((Has $p 'not selected') -and (Has $p 'Another MT service')) 'Supervertaler not selected: refused'
+$p = Problems $prefsGood (ProjectXml @())
+Check (Has $p 'not selected') 'no MT engine selected: refused'
+$p = Problems $prefsGood ((ProjectXml @('Supervertaler')) -replace $guid, '11111111-2222-3333-4444-555555555555')
+Check (Has $p 'no saved Pre-translate choices') 'no saved choices for this project: refused'
+$p = Problems $prefsGood $null
+Check (Has $p 'could not be read') 'Preferences-project.xml unreadable: refused'
+
+$none = $checksT.GetMethod('NoTmsOrCorpora', $S)
+Check ($none.Invoke($null, @('TMs: 0, LiveDocs corpora: 0'))) 'TM count "TMs: 0, LiveDocs corpora: 0" is none'
+Check (-not $none.Invoke($null, @('TMs: 1, LiveDocs corpora: 0'))) 'a TM selected is not none'
+Check (-not $none.Invoke($null, @('TMs: 0, LiveDocs corpora: 10'))) 'a corpus selected is not none'
+Check (-not $none.Invoke($null, @(''))) 'an empty count is not none'
+Check (-not $none.Invoke($null, @('TMs: -'))) 'a count without numbers is not none'
+
+# ---- 2. the sequencer ---------------------------------------------------------
+Write-Host '--- 2. the send, against a fake memoQ'
+function Send($setup, $cts = $null) {
+    $fake = New-Object FakeMemoQ
+    if ($setup) { & $setup $fake }
+    $r = [SendDriver]::Run($editor, $fake, $cts)
+    return [pscustomobject]@{ Outcome = $r[0]; Message = $r[1]; Details = $r[2]; Reset = $r[3] -eq 'True'; Fake = $fake;
+        Log = @($fake.Log); Begins = [SendDriver]::Begins; Ends = [SendDriver]::Ends; Token = [SendDriver]::EndedToken }
+}
+function Count($log, $entry) { return @($log | Where-Object { $_ -eq $entry }).Count }
+function NoDash($text) { return -not ($text -match [char]0x2014) }
+function Ended($r, $what) { Check ($r.Ends -eq $r.Begins -and ($r.Begins -eq 0 -or $r.Token -eq 'tok')) "$what - the plugin's send window is closed again" }
+
+$r = Send $null
+Check ($r.Outcome -eq 'Done') "happy path: Done ($($r.Message))"
+$ops = @($r.Log | Where-Object { $_ -like 'ok:*' -or $_ -like 'select:*' -or $_ -like 'press:*' })
+$expected = @('press:rpgPreparationSegmentStatus', 'select:rbActiveDoc', 'select:rbAllRows', 'select:rbNewNotStarted',
+    'ok:ChangeSegmentStatusForm/bOK', 'press:rpgPreparationTranslations', 'select:rbActiveDoc',
+    'ok:PreTranslateAndStatisticsNewForm/btnOk')
+Check (($ops -join ',') -eq ($expected -join ',')) 'happy path: reset first, then Pre-translate, each OK pressed only after its options'
+$iBegin = [array]::IndexOf($r.Log, 'tab:rpPreparation')
+Check ($r.Begins -eq 1 -and $r.Ends -eq 1) 'happy path: send window opened once and closed once'
+Check ($r.Fake.Tab -eq 'rpPreparation' -and (@($r.Log | Where-Object { $_ -like 'tab:*' -and $_ -ne 'tab:rpPreparation' }).Count -eq 0)) 'happy path: the ribbon stays on Preparation (no tab read or restored: 6 to 8 s live)'
+$says = @($r.Log | Where-Object { $_ -like 'say:Step *' })
+Check (($says -join '|') -eq 'say:Step 1 of 4: opening Change segment status...|say:Step 2 of 4: resetting every row to Not started...|say:Step 3 of 4: opening Pre-translate...|say:Step 4 of 4: memoQ is pre-translating...') "happy path: the notice shows each of the four steps in turn ($($says -join ' | '))"
+Check ($r.Reset -and (NoDash $r.Message)) 'happy path: reports the reset; no em dash in the message'
+Check ((@($r.Log | Where-Object { $_ -like 'log:*' }).Count -ge 8) -and ($r.Log -contains 'log:OK pressed in Pre-translate') -and (@($r.Log | Where-Object { $_ -like 'log:finished: Done*' }).Count -eq 1)) 'happy path: every step is logged, ending with the outcome'
+Check ($r.Fake.Now -lt 60000) "happy path: took $([int]($r.Fake.Now/1000)) s of memoQ's time with a 7 s Pre-translate dialogue"
+
+# The timing run of 21 December 2026: memoQ showed nothing for 1.7 s between
+# Pre-translate's OK and its Progress window, the send took that for the end and
+# closed the plugin's send window, and memoQ's MT requests then got errors.
+function EndAfterProgress($r) {
+    $closes = @(); for ($i = 0; $i -lt $r.Log.Count; $i++) { if ($r.Log[$i] -eq 'progress-closed') { $closes += $i } }
+    $end = [array]::IndexOf($r.Log, 'end-send')
+    return ($closes.Count -eq 2 -and $end -gt $closes[1])
+}
+$r = Send { param($f) $f.ProgressGapMs = 1700 }
+Check ($r.Outcome -eq 'Done' -and (EndAfterProgress $r)) "a 1.7 s gap before Progress: the send window stays open until Pre-translate's Progress has closed ($($r.Outcome): $($r.Message))"
+Check (@($r.Log | Where-Object { $_ -eq "log:memoQ's Progress window is up" }).Count -eq 2) 'both Progress windows are waited for, the reset and Pre-translate'
+$r = Send { param($f) $f.ProgressGapMs = 1700; $f.PreRunsMs = 600000 }
+Check ($r.Outcome -eq 'Done' -and (EndAfterProgress $r) -and $r.Fake.Now -ge 600000) "a 10-minute Pre-translate after the gap: still waited for to the end ($([int]($r.Fake.Now/1000)) s)"
+$r = Send { param($f) $f.ProgressGapMs = 1700; $f.Warnings = 'There was an error while performing machine translation on one or more segments.' }
+Check ($r.Outcome -eq 'DoneWithWarnings' -and $r.Details -like '*machine translation*' -and [array]::IndexOf($r.Log, 'ok:ProgressForm/bClose') -lt [array]::IndexOf($r.Log, 'end-send')) 'warnings after the gap: reported as warnings, Progress closed, and only then the send window'
+$r = Send { param($f) $f.NoProgress = $true }
+Check ($r.Outcome -eq 'Done' -and @($r.Log | Where-Object { $_ -like 'log:memoQ showed no Progress window for 15 s*' }).Count -eq 2) 'no Progress window seen at all: finished only after 15 quiet seconds, and logged'
+Ended $r 'no Progress window'
+
+$r = Send { param($f) $f.Warnings = 'Segment 12: no staged translation matched its tags.' }
+Check ($r.Outcome -eq 'DoneWithWarnings' -and $r.Details -like '*Segment 12*') "memoQ's warnings: read from its Progress window and shown"
+Check ((Count $r.Log 'ok:ProgressForm/bClose') -eq 1 -and $r.Fake.Modal -eq $null) "memoQ's warnings: its Progress window closed afterwards"
+Ended $r "memoQ's warnings"
+
+$r = Send { param($f) $f.StatusOpensAfterMs = -1 }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*did not open*') 'dialogue never appears: stopped'
+Check ((Count $r.Log 'press:rpgPreparationSegmentStatus') -eq 2) 'dialogue never appears: pressed once more, and no more'
+Check ($r.Message -like '*Nothing was changed*' -and -not $r.Reset) 'dialogue never appears: says nothing was changed'
+Ended $r 'dialogue never appears'
+
+$r = Send { param($f) $f.IgnorePresses = 1 }
+Check ($r.Outcome -eq 'Done' -and (Count $r.Log 'press:rpgPreparationSegmentStatus') -eq 2) 'a first press that comes to nothing: pressed again, then Done'
+
+$r = Send { param($f) $f.PreOpensAfterMs = 12000 }
+Check ($r.Outcome -eq 'Done' -and (Count $r.Log 'press:rpgPreparationTranslations') -eq 1) 'a 12 s Pre-translate dialogue: waited for, never pressed twice'
+
+$r = Send { param($f) $f.Unanswered = 'ChangeSegmentStatusForm' }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*did not answer*' -and $r.Message -like '*"Change segment status"*' -and $r.Message -notlike '*another window*') 'memoQ does not answer which window it shows (first live run): says so, not "another window"'
+Check ((Count $r.Log 'ok:ChangeSegmentStatusForm/bOK') -eq 0 -and $r.Fake.Modal -eq 'ChangeSegmentStatusForm') 'and presses nothing, leaving the dialogue open'
+Ended $r 'memoQ does not answer'
+
+$r = Send { param($f) $f.StatusOpensAs = 'SomeOtherForm' }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*another window*' -and $r.Message -like '*Title of SomeOtherForm*') 'wrong dialogue: stopped, and named by its title'
+Check ($r.Fake.Modal -eq 'SomeOtherForm' -and (Count $r.Log 'ok:SomeOtherForm/bOK') -eq 0) 'wrong dialogue: left open, nothing pressed in it'
+Ended $r 'wrong dialogue'
+
+$r = Send { param($f) $f.PreOpensAs = 'SomeOtherForm' }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*already reset*') 'wrong dialogue after the reset: stopped, and says the statuses were reset'
+Ended $r 'wrong dialogue after the reset'
+
+$r = Send { param($f) $f.CloseMemoQOn = 'ok:ChangeSegmentStatusForm/bOK' }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*memoQ closed*' -and $r.Reset) 'memoQ closed mid-send: stopped, statuses reported reset'
+Ended $r 'memoQ closed mid-send'
+
+$r = Send { param($f) $f.CloseMemoQOn = 'ok:PreTranslateAndStatisticsNewForm/btnOk' }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*memoQ closed*' -and $r.Message -like '*Pre-translate was started*') 'memoQ closed during Pre-translate: stopped, says Pre-translate was started'
+Ended $r 'memoQ closed during Pre-translate'
+
+$r = Send { param($f) $f.CloseMemoQOn = 'press:rpgPreparationSegmentStatus' }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*memoQ closed*' -and $r.Message -like '*Nothing was changed*') 'memoQ closed before the reset: nothing changed'
+
+$r = Send { param($f) $f.UserClosesOn = 'rbAllRows' }
+Check ($r.Outcome -eq 'Cancelled' -and $r.Message -like '*closed before*' -and $r.Message -like '*Nothing was changed*') 'translator cancels the status dialogue in memoQ: Cancelled, nothing changed'
+Check ((Count $r.Log 'ok:ChangeSegmentStatusForm/bOK') -eq 0) 'translator cancels: OK never pressed'
+Ended $r 'translator cancels in memoQ'
+
+$r = Send { param($f) $f.UserClosesOn = 'rbActiveDoc'; $f.Selected.Add('x') | Out-Null; $f.StatusOpensAs = 'ChangeSegmentStatusForm' }
+Check ($r.Outcome -eq 'Cancelled') 'translator cancels at the first option: Cancelled'
+
+$cts = New-Object Threading.CancellationTokenSource
+$r = Send { param($f) $f.Cancel = $cts; $f.CancelEvent = 'press:rpgPreparationTranslations' } $cts
+Check ($r.Outcome -eq 'Cancelled' -and $r.Message -like '*already reset*') 'window closed during the send: Cancelled, says the statuses were reset'
+Check ((Count $r.Log 'ok:PreTranslateAndStatisticsNewForm/btnOk') -eq 0) 'window closed during the send: Pre-translate never confirmed'
+Ended $r 'window closed during the send'
+
+$r = Send { param($f) $f.TmCount = 'TMs: 2, LiveDocs corpora: 0' }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*TMs or LiveDocs*' -and $r.Message -like '*left open*') 'a TM selected in Pre-translate: stopped'
+Check ($r.Fake.Modal -eq 'PreTranslateAndStatisticsNewForm' -and (Count $r.Log 'ok:PreTranslateAndStatisticsNewForm/btnOk') -eq 0) 'a TM selected: dialogue left open, OK not pressed'
+Ended $r 'a TM selected'
+
+$r = Send { param($f) $f.Fragments = $null }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*fragment*') 'fragment assembly unreadable: stopped'
+$r = Send { param($f) $f.Fragments = $true }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*fragment*') 'fragment assembly ticked: stopped'
+$r = Send { param($f) $f.UseMT = $false }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*machine translation*') 'MT unticked in Pre-translate: stopped'
+
+$r = Send { param($f) $f.FailSelect = 'rbNewNotStarted' }
+Check ($r.Outcome -eq 'Stopped' -and (Count $r.Log 'ok:ChangeSegmentStatusForm/bOK') -eq 0 -and $r.Fake.Modal -eq 'ChangeSegmentStatusForm') 'new status not settable: stopped, OK not pressed, dialogue left open'
+Ended $r 'new status not settable'
+
+$r = Send { param($f) $f.LeaveProgressOpen('From yesterday') }
+Check ($r.Outcome -eq 'Done' -and @($r.Log | Where-Object { $_ -like 'ok:*' })[0] -eq 'ok:ProgressForm/bClose') 'a Progress window left from earlier: closed first, then Done'
+
+$r = Send { param($f) $f.Modal = 'OptionsForm' }
+Check ($r.Outcome -eq 'Stopped' -and $r.Begins -eq 0 -and $r.Message -like '*Close it*') 'memoQ already shows a dialogue: stopped before anything, send never begun'
+
+$r = Send { param($f) $f.Running = $false }
+Check ($r.Outcome -eq 'Stopped' -and $r.Begins -eq 0 -and $r.Message -like '*not running*') 'memoQ not running: stopped before anything'
+
+[SendDriver]::BeginThrows = $true
+$r = Send $null
+[SendDriver]::BeginThrows = $false
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*did not answer*' -and @($r.Log | Where-Object { $_ -like 'press:*' }).Count -eq 0) 'the plugin refuses the start: stopped, memoQ untouched'
+
+$r = Send { param($f) $f.PreNeverEnds = $true }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*did not finish*' -and $r.Message -like '*may still be running*') 'Pre-translate that never ends: stopped after the limit, says it may still be running'
+Check ($r.Fake.Now -ge 25 * 60 * 1000) "Pre-translate that never ends: waited the full 25 minutes of memoQ's time"
+Ended $r 'Pre-translate that never ends'
+
+$r = Send { param($f) $f.ForeignAfterPre = 'MessageBoxForm' }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*another window*' -and $r.Fake.Modal -eq 'MessageBoxForm') "a message from memoQ after Pre-translate: stopped, left for the translator"
+
+$r = Send { param($f) $f.ButtonMissing = 'rpgPreparationSegmentStatus' }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*interface language*') 'status button not found (another interface language): stopped, says why'
+
+$r = Send { param($f) $f.StatusWarnings = 'Locked rows were skipped.' }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*Locked rows*' -and (Count $r.Log 'ok:PreTranslateAndStatisticsNewForm/btnOk') -eq 0) 'memoQ warns during the reset: stopped before Pre-translate'
+
+# ---- 3. the real UI Automation code, against an off-screen window -----------
+Write-Host '--- 3. UI Automation against an off-screen test window'
+$uiaT = $editor.GetType('Supervertaler.PromptEditor.Send.UiaMemoQWindows', $true)
+$uia = [Activator]::CreateInstance($uiaT, $true)
+Check (-not $uiaT.GetMethod('IsRunning').Invoke($uia, @()) -and $uiaT.GetMethod('ModalDialogue').Invoke($uia, @()) -eq $null) 'no memoQ: not running, no dialogue'
+$same = $uiaT.GetMethod('SameCaption', $S)
+Check ($same.Invoke($null, @('Change &Segment Status', 'change segment status'))) 'captions compare without & and case'
+
+$form = [OffScreenDialogue]::ShowOnOwnThread()
+try {
+    $h = $form.Hwnd
+    function Call($name, $a) { return $uiaT.GetMethod($name, $S).Invoke($null, $a) }
+    Check ((Call 'IsOnIn' @($h, 'cbUseMT')) -eq $true) 'a ticked check box reads as on'
+    Check ((Call 'IsOnIn' @($h, 'cbFragmentSearch')) -eq $false) 'an unticked check box reads as off'
+    Check ((Call 'IsOnIn' @($h, 'rbActiveDoc')) -eq $false) 'an unselected radio button reads as off'
+    Check ((Call 'IsOnIn' @($h, 'noSuchControl')) -eq $null) 'a missing control reads as unknown'
+    Check ((Call 'SelectOptionIn' @($h, 'rbActiveDoc')) -and $form.RadioB.Checked -and -not $form.RadioA.Checked) 'selecting a radio button selects it, and reads it back'
+    Check (-not (Call 'SelectOptionIn' @($h, 'noSuchControl'))) 'selecting a missing control fails'
+    Check (Call 'SelectOptionIn' @($h, 'cbUseMT')) 'an option already on is accepted'
+    $log3 = Get-Content (Join-Path $env:SV_TEST_DATA 'editor.log') -ErrorAction SilentlyContinue
+    Check (($log3 -like '*cbUseMT is already on: nothing to do*').Count -ge 1 -and ($log3 -like '*click cbUseMT*').Count -eq 0) '...and nothing is clicked for it (the normal case in memoQ: its defaults are already right)'
+    Check (($log3 -like '*rbActiveDoc ticked by a posted click*').Count -ge 1 -and ($log3 -like '*click rbActiveDoc: helper*').Count -eq 0) 'an option that is off is ticked by a posted click (no helper, nothing waits on memoQ)'
+    Check (($log3 -like '*Windows: checked state of cbUseMT = True*').Count -ge 1 -and ($log3 -like '*Windows: checked state of cbFragmentSearch = False*').Count -ge 1) 'option states are read through Windows (MSAA on the control), not UI Automation'
+    Check ((Call 'ControlName' @($h)) -eq 'TestDialogueForm') "the dialogue is named through Windows (WM_GETCONTROLNAME on the form)"
+    Check (($log3 -like '*rbActiveDoc is window *').Count -ge 1) "controls are found by their own window's name, with no search of the dialogue"
+    Check (($log3 -like '*searching the dialogue*' | Where-Object { $_ -notlike '*noSuch*' }).Count -eq 0) 'no tree search was needed for any control that exists'
+    Check ((Call 'ReadTextIn' @($h, 'lbTMsAndCorporaCount')) -eq 'TMs: 0, LiveDocs corpora: 0') 'a label is read'
+    Check ((Call 'ReadTextIn' @($h, 'rtbMain')) -like '*Segment 12*') 'a rich text box is read'
+    $pr = Call 'ReadProgressIn' @($h, 'progressBarAll')
+    Check ($pr -ne $null -and $pr[0] -eq 100 -and $pr[1] -eq 100) "a progress bar is read ($($pr -join '/'))"
+    $log3 = Get-Content (Join-Path $env:SV_TEST_DATA 'editor.log') -ErrorAction SilentlyContinue
+    Check (($log3 -like '*Windows: text of lbTMsAndCorporaCount = TMs: 0*').Count -ge 1 -and ($log3 -like '*Windows: position of progressBarAll = 100*').Count -ge 1 -and ($log3 -like '*Windows: maximum of progressBarAll = 100*').Count -ge 1) 'text and progress are read through Windows'
+    Check (@($log3 | Where-Object { $_ -like '*UI Automation:*' -and $_ -notlike '*noSuch*' }).Count -eq 0) 'no UI Automation call at all for controls that have a window of their own'
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $null = Call 'IsOnIn' @($h, 'cbUseMT'); $null = Call 'ReadTextIn' @($h, 'lbTMsAndCorporaCount')
+    Check ($sw.ElapsedMilliseconds -lt 1000) "a lookup and a read take $($sw.ElapsedMilliseconds) ms together (UI Automation: 3 s each, live)"
+    Check (Call 'PressIn' @($h, 'bOK')) 'a button is pressed'
+    $deadline = [DateTime]::Now.AddSeconds(5)
+    while ($form.OkClicks -lt 1 -and [DateTime]::Now -lt $deadline) { Start-Sleep -Milliseconds 50 }
+    Check ($form.OkClicks -eq 1) 'and the button saw exactly one click'
+    $log3 = Get-Content (Join-Path $env:SV_TEST_DATA 'editor.log') -ErrorAction SilentlyContinue
+    Check (($log3 -like '*bOK pressed by a posted click*').Count -ge 1) 'the button was pressed by a posted click'
+    Check (-not (Call 'PressIn' @($h, 'noSuchButton'))) 'pressing a missing button fails'
+    Check ($form.Location.X -le -30000) 'the test window stayed off screen'
+
+    # The notice during a send: topmost by its style, never taking the focus. Built, never shown.
+    $nt = $editor.GetType('Supervertaler.PromptEditor.Send.SendStatusWindow', $true)
+    $notice = [Activator]::CreateInstance($nt, $true)
+    try {
+        $cp = $nt.GetProperty('CreateParams', $I).GetValue($notice)
+        $swa = $nt.GetProperty('ShowWithoutActivation', $I).GetValue($notice)
+        Check ((($cp.ExStyle -band 0x08000008) -eq 0x08000008) -and $swa) 'the notice is topmost and never activated (WS_EX_TOPMOST, WS_EX_NOACTIVATE in its style)'
+        $texts = @($notice.Controls[0].Controls | ForEach-Object { $_.Text }) -join ' '
+        Check ($texts -like "*please don't click in memoQ*" -and (NoDash $texts)) "the notice says not to click, with no em dash ($texts)"
+        $nt.GetMethod('SetStep', $I).Invoke($notice, @('Step 2 of 4: resetting every row to Not started...'))
+        Check ($notice.Controls[0].Controls[1].Text -like 'Step 2 of 4*') 'the notice shows the step it is given'
+        Check (-not $notice.IsHandleCreated) 'and no window was made for it in this test'
+    }
+    finally { $notice.Dispose() }
+}
+finally {
+    $form.CloseFromAnyThread()
+}
+
+# ---- 4. a press that stays pending, in another process --------------------
+# memoQ's ribbon click does not return while the dialogue it opened is open.
+# The live test of 21 December 2026 stalled there: the press was pending on a
+# thread of the send's own process, and UI Automation answered nothing else
+# from that process (as the REA session had seen). Presses now go through a
+# helper process, which the send ends as soon as the press has had its effect.
+#
+# What this part can and cannot show: the test window runs in a process of its
+# own and its OK click stays busy for 25 s in a message loop (no window, no
+# focus). A WinForms button pressed this way does not answer UI Automation from
+# ANY process until its click returns (measured: 20 s with no answer); memoQ's
+# DevExpress ribbon, by the REA session's live test, does answer a fresh process.
+# So this checks the helper's handling - pressed, still pending, ended, and UI
+# Automation answering again afterwards - not memoQ's ribbon itself.
+Write-Host '--- 4. a pending press does not stall the send'
+$events = Join-Path $env:SV_TEST_DATA 'busy-events.txt'
+$hostOut = Join-Path $env:SV_TEST_DATA 'busy-host.txt'
+$hostPs1 = Join-Path $env:SV_TEST_DATA 'busy-host.ps1'
+Remove-Item $events, $hostOut -ErrorAction SilentlyContinue
+$hostScript = @"
+`$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+$dialogueCs
+'@
+`$form = New-Object OffScreenDialogue
+`$form.add_Shown({ [Console]::Out.WriteLine('HWND ' + `$form.Handle.ToInt64()); [Console]::Out.Flush() })
+`$form.Controls['bOK'].add_Click({
+    Add-Content -Path '$events' -Value 'click'
+    `$sw = [Diagnostics.Stopwatch]::StartNew()
+    while (`$sw.ElapsedMilliseconds -lt 8000) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 10 }
+    Add-Content -Path '$events' -Value 'click returned'
+})
+`$quit = New-Object Windows.Forms.Timer
+`$quit.Interval = 90000
+`$quit.add_Tick({ `$form.Close() })
+`$quit.Start()
+[Windows.Forms.Application]::Run(`$form)
+"@
+Set-Content -Path $hostPs1 -Value $hostScript -Encoding UTF8
+$busy = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $hostPs1 `
+    -RedirectStandardOutput $hostOut -WindowStyle Hidden -PassThru
+try {
+    $line = $null
+    $deadline = [DateTime]::Now.AddSeconds(30)
+    while (-not $line -and [DateTime]::Now -lt $deadline) {
+        $line = Get-Content $hostOut -ErrorAction SilentlyContinue | Where-Object { $_ -like 'HWND *' } | Select-Object -First 1
+        Start-Sleep -Milliseconds 200
+    }
+    Check ($line -ne $null) 'the busy test window started in its own process'
+    $bh = [IntPtr][long]($line -replace 'HWND ', '')
+    function Call($name, $a) { return $uiaT.GetMethod($name, $S).Invoke($null, $a) }
+    function Clicks { return @(Get-Content $events -ErrorAction SilentlyContinue | Where-Object { $_ -eq 'click' }).Count }
+    function WaitReturned($n) {
+        $deadline = [DateTime]::Now.AddSeconds(30)
+        while (@(Get-Content $events -ErrorAction SilentlyContinue | Where-Object { $_ -eq 'click returned' }).Count -lt $n -and [DateTime]::Now -lt $deadline) { Start-Sleep -Milliseconds 250 }
+    }
+
+    # A posted click: nothing waits on the busy click, and no second press follows.
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Check (Call 'PressIn' @($bh, 'bOK')) 'the busy button is pressed by a posted click'
+    Check ($sw.ElapsedMilliseconds -lt 4500) "and the press came back in $($sw.ElapsedMilliseconds) ms although the click stays busy for 8 s"
+    Start-Sleep -Milliseconds 300
+    Check ((Clicks) -eq 1 -and -not ((Get-Content $events) -contains 'click returned')) 'its click is still busy, and it was clicked exactly once (no helper press after it)'
+    WaitReturned 1
+
+    # The helper (memoQ's ribbon is pressed this way): pressed, pending, ended.
+    Check (Call 'PressThroughHelperIn' @($bh, 'bOK')) 'the busy button is pressed through the helper'
+    Start-Sleep -Milliseconds 300
+    Check ((Clicks) -eq 2 -and @(Get-Content $events | Where-Object { $_ -eq 'click returned' }).Count -eq 1) 'and its click is still busy'
+    WaitReturned 2
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $on = Call 'IsOnIn' @($bh, 'cbUseMT')
+    Check ($on -eq $true -and $sw.ElapsedMilliseconds -lt 5000) "once the click has returned, the state is read at once ($($sw.ElapsedMilliseconds) ms)"
+}
+finally {
+    if (-not $busy.HasExited) { $busy.Kill() }
+}
+$log = Get-Content (Join-Path $env:SV_TEST_DATA 'editor.log') -ErrorAction SilentlyContinue
+Check (@($log | Where-Object { $_ -like '*helper for test press bOK ended (its press was still pending)*' }).Count -ge 1) 'the log says the helper was ended with its press pending'
+Check (@($log | Where-Object { $_ -like '*Windows: checked state of cbUseMT = True*' }).Count -ge 1) "every read is in the harness's own editor.log, not the real one"
+
+Write-Host ''
+Write-Host "SEND TO MEMOQ TEST COMPLETE - $fails failure(s)"
+if ($fails -gt 0) { exit 1 }

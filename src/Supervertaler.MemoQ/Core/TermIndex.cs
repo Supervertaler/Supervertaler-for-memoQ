@@ -193,22 +193,25 @@ namespace Supervertaler.MemoQ.Core
         {
             if (string.IsNullOrWhiteSpace(plainText)) return Array.Empty<Match>();
 
+            // Folded and spaced once, here. Every comparison below runs against
+            // this text; every offset reported is mapped back through `map` to
+            // plainText. The fold is one character for one character, but the
+            // spacing is not: a soft return, a tab or a double space between two
+            // words becomes one space, so a stored "A B" matches across them.
+            int[] map;
+            var text = MatchText(ScriptChars.Fold(plainText), out map);
+
             List<Entry> candidates;
             lock (_lock)
             {
                 if (_entries.Count == 0) return Array.Empty<Match>();
-                candidates = Candidates(ScriptChars.Fold(plainText));
+                candidates = Candidates(text);
             }
 
             if (onlyTermbases != null)
                 candidates = candidates.Where(e => onlyTermbases.Contains(e.TermbaseId)).ToList();
 
             if (candidates.Count == 0) return Array.Empty<Match>();
-
-            // Folded once, here. Every comparison below runs against this, and
-            // every offset reported refers to plainText - which is sound only
-            // because the fold is one character for one character.
-            var text = ScriptChars.Fold(plainText);
 
             var matches = new List<Match>();
             var taken = new bool[text.Length];
@@ -229,6 +232,7 @@ namespace Supervertaler.MemoQ.Core
                 .OrderByDescending(g => g.Key.Length))
             {
                 var source = group.Key;
+                if (source.Length == 0) continue;
                 var from = 0;
 
                 while (from <= text.Length - source.Length)
@@ -249,8 +253,12 @@ namespace Supervertaler.MemoQ.Core
                     if (hits.Count > 0 && IsWholeWord(text, at, end) && !AnyTaken(taken, at, end))
                     {
                         for (var i = at; i < end; i++) taken[i] = true;
+                        // The first and last characters mapped back, so a match
+                        // spanning a collapsed run covers the run as written.
+                        var start = map == null ? at : map[at];
+                        var last = map == null ? end - 1 : map[end - 1];
                         foreach (var entry in hits)
-                            matches.Add(new Match { Entry = entry, Start = at, Length = source.Length });
+                            matches.Add(new Match { Entry = entry, Start = start, Length = last - start + 1 });
                     }
 
                     from = at + 1;
@@ -453,7 +461,10 @@ namespace Supervertaler.MemoQ.Core
 
             foreach (var e in _entries)
             {
-                e.MatchSource = ScriptChars.Fold(e.Source);
+                // Spaced as the segment text is, so a term stored before writes
+                // were cleaned - a double space, a line break - still matches.
+                int[] unused;
+                e.MatchSource = MatchText(ScriptChars.Fold(e.Source), out unused).Trim();
 
                 var first = FirstWord(e.MatchSource);
                 if (first == null) { _unbucketed.Add(e); continue; }
@@ -470,6 +481,98 @@ namespace Supervertaler.MemoQ.Core
         }
 
         // ---- helpers ----------------------------------------------------------
+
+        /// <summary>
+        /// Stands for a formatting tag (an opening or closing inline tag) in text
+        /// handed to <see cref="Find"/>: the matcher skips it as if it were not
+        /// there. U+FFFF is a noncharacter, so it never occurs in real text, and
+        /// no stored term contains it.
+        /// </summary>
+        internal const char TagMark = '\uFFFF';
+
+        /// <summary>
+        /// <paramref name="text"/> as terms are matched against it: every run of
+        /// whitespace - spaces, tabs, a soft return (LF, CR LF or CR) - written as
+        /// one space. A run holding two or more line breaks is written as one line
+        /// break instead, which no stored term contains (writes are cleaned by
+        /// <see cref="TermText.Clean"/>), so a term never matches across a
+        /// paragraph break: callers that join several paragraphs or segments with
+        /// a blank line rely on that.
+        ///
+        /// <para><paramref name="map"/> gives, for each character of the result,
+        /// the index of the character in <paramref name="text"/> it came from; a
+        /// collapsed run maps to its first character. Null when nothing changed,
+        /// which is the usual case and costs no allocation.</para>
+        ///
+        /// <para>A <see cref="TagMark"/> (a formatting tag, from
+        /// <see cref="TagBridge.ToTermText"/>) is dropped: "steer&lt;b&gt;ing" matches
+        /// "steering", and "&lt;b&gt;steering&lt;/b&gt; arrangement" matches
+        /// "steering arrangement". It is never mapped to, so a match starts and
+        /// ends on a real character.</para>
+        ///
+        /// <para>Folded space variants are already ordinary spaces by now
+        /// (<see cref="ScriptChars.Fold"/>), so only <see cref="char.IsWhiteSpace"/>
+        /// is asked here.</para>
+        /// </summary>
+        internal static string MatchText(string text, out int[] map)
+        {
+            map = null;
+            if (string.IsNullOrEmpty(text)) return text ?? string.Empty;
+
+            if (!NeedsSpacing(text)) return text;
+
+            var built = new System.Text.StringBuilder(text.Length);
+            var positions = new List<int>(text.Length);
+
+            for (var i = 0; i < text.Length; )
+            {
+                if (text[i] == TagMark) { i++; continue; }
+
+                if (!char.IsWhiteSpace(text[i]))
+                {
+                    built.Append(text[i]);
+                    positions.Add(i);
+                    i++;
+                    continue;
+                }
+
+                // A run of whitespace, with any formatting tags inside it: the
+                // tags are skipped, so "steering <b> arrangement" is one space.
+                var runStart = i;
+                var breaks = 0;
+                while (i < text.Length && (char.IsWhiteSpace(text[i]) || text[i] == TagMark))
+                {
+                    if (text[i] == '\n') breaks++;
+                    else if (text[i] == '\r')
+                    {
+                        breaks++;
+                        if (i + 1 < text.Length && text[i + 1] == '\n') i++;   // CR LF is one break
+                    }
+                    i++;
+                }
+
+                built.Append(breaks >= 2 ? '\n' : ' ');
+                positions.Add(runStart);
+            }
+
+            map = positions.ToArray();
+            return built.ToString();
+        }
+
+        /// <summary>Whether <see cref="MatchText"/> would change anything: whitespace other than single ordinary spaces, or a <see cref="TagMark"/>.</summary>
+        private static bool NeedsSpacing(string text)
+        {
+            for (var i = 0; i < text.Length; i++)
+            {
+                var c = text[i];
+                if (c == ' ')
+                {
+                    if (i + 1 < text.Length && char.IsWhiteSpace(text[i + 1])) return true;
+                }
+                else if (c == TagMark || char.IsWhiteSpace(c)) return true;
+            }
+            return false;
+        }
 
         /// <summary>
         /// A match must not sit inside a longer word. Crude but right for the

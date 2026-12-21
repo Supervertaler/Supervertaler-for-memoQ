@@ -31,6 +31,14 @@ namespace Supervertaler.PromptEditor
         [STAThread]
         private static void Main(string[] args)
         {
+            // Send to memoQ's helper (Send\UiaMemoQWindows.PressMain): presses one
+            // button in memoQ and nothing else - no window, no settings, no mutex.
+            if (args != null && args.Length > 0 && args[0] == Send.UiaMemoQWindows.PressArgument)
+            {
+                Environment.Exit(Send.UiaMemoQWindows.PressMain(args));
+                return;
+            }
+
             // Before anything else: this editor borrows System.Data.SQLite
             // from memoQ, which lives one directory up from our own and is
             // therefore not on any probing path of ours.
