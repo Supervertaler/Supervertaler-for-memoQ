@@ -140,16 +140,18 @@ namespace Supervertaler.PromptEditor.Send
 
         /// <summary>
         /// memoQ's "TMs and LiveDocs corpora" count in the Pre-translate dialogue
-        /// says no TM and no corpus is used: every number in it is 0, and there is
-        /// at least one. Read from the dialogue rather than a file, because the
-        /// saved filter's empty form has been seen to mean "all".
+        /// says no TM and no corpus is used. Only the exact text
+        /// "TMs: 0, LiveDocs corpora: 0" counts (spaces aside); anything else,
+        /// "All" above all, means TMs or corpora may be used. memoQ shows
+        /// "TMs: All" whenever no list is stored, which is the default for any
+        /// project with TMs (live run, 21 December 2026: the first version
+        /// counted only the digits and took "TMs: All, LiveDocs corpora: 0" for none).
         /// </summary>
-        internal static bool NoTmsOrCorpora(string countText)
-        {
-            if (string.IsNullOrWhiteSpace(countText)) return false;
-            var numbers = Regex.Matches(countText, @"\d+").Cast<Match>().Select(m => m.Value).ToList();
-            return numbers.Count > 0 && numbers.All(n => n.TrimStart('0').Length == 0);
-        }
+        internal static bool NoTmsOrCorpora(string countText) =>
+            countText != null && NoneCount.IsMatch(countText);
+
+        private static readonly Regex NoneCount =
+            new Regex(@"\A\s*TMs:\s*0\s*,\s*LiveDocs corpora:\s*0\s*\z", RegexOptions.CultureInvariant);
 
         /// <summary>memoQ's Roaming folder, where it keeps its Preferences files.</summary>
         internal static string MemoQSettingsFolder =>

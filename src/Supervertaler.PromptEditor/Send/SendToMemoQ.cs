@@ -63,6 +63,12 @@ namespace Supervertaler.PromptEditor.Send
         /// buttons have no automation ID (the TM selector: "Deselect all", "OK").
         /// </summary>
         int PressNamed(string dialogue, string name);
+
+        /// <summary>
+        /// memoQ's main window answers a message within 2 s: its window thread
+        /// is back in a message loop, not still unwinding a dialogue.
+        /// </summary>
+        bool Responsive();
     }
 
     /// <summary>
@@ -486,6 +492,14 @@ namespace Supervertaler.PromptEditor.Send
             for (var attempt = 1; attempt <= 2; attempt++)
             {
                 Check();
+                // After a dialogue closes (Pre-translate's posted Cancel), memoQ
+                // may still be unwinding it: the live run of 21 December 2026
+                // pressed the next ribbon button 14 ms after Cancel and lost the
+                // dialogue it opened. Pressed only once memoQ answers.
+                var waited = _nowMs();
+                WaitUntil(() => _ui.Responsive(), TimeSpan.FromSeconds(15),
+                    "memoQ did not respond for 15 s, so the send stopped before opening " + what + ". " + Undone());
+                _log("memoQ responds (" + (_nowMs() - waited) + " ms)");
                 if (!_ui.SelectRibbonTab(RibbonTab))
                     Stop("Supervertaler could not show memoQ's Preparation tab. " + Undone());
 
@@ -511,7 +525,7 @@ namespace Supervertaler.PromptEditor.Send
 
                 var last = _ui.ModalDialogue();
                 if (last == "")
-                    Stop("memoQ shows " + Title() + ", but did not answer when Supervertaler asked which window it is, "
+                    Stop("memoQ shows " + Title() + ", but Supervertaler could not tell which window it is, "
                          + "so the send stopped. It is left open for you. " + Undone());
                 if (last != null) StopForeign(last, "instead of " + what);
                 _log(what + " did not open within " + (int)DialogueWait.TotalSeconds + " s");

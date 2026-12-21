@@ -62,6 +62,21 @@ Consequences:
   stores those TMs), so the selector cannot bring "All" back. Supervertaler does not
   restore them: memoQ holds the preferences in memory and would overwrite a file
   edit, and pressing Select all would choose more than the translator had.
+- **Only the exact text "TMs: 0, LiveDocs corpora: 0" means none.** memoQ shows
+  "TMs: All, ..." for a project with TMs and no stored choice, its default. The first
+  check read only the digits, so "TMs: All, LiveDocs corpora: 0" passed as none (live
+  run of 21 December 2026, stopped by luck before the reset; on main since 3807516 it
+  would have pre-translated with every TM). `SendChecks.NoTmsOrCorpora` is now a
+  whitelist; "All", any number, other text or another language means deselect, and
+  after deselecting anything but the exact text stops the send.
+- **Wait for memoQ between dialogues.** In the same run the next ribbon press came
+  14 ms after Pre-translate's posted Cancel; memoQ's main window stayed disabled and no
+  dialogue owned by it appeared for 15 s. Likely cause: WinForms' `ShowDialog()` takes
+  the thread's active window as owner, and with memoQ not in front there is none, so the
+  dialogue has no owner. Before every ribbon press the send now waits until the main
+  window answers `WM_NULL`; a dialogue is also found when it is an unowned WinForms form
+  on the main window's thread; and when none is found, editor.log lists memoQ's visible
+  windows.
 - **The TM selector is WPF** (`PreTranslateTMAndCorporaSelectorForm`, one
   ElementHost): "Deselect all" is memoQ's `LinkLabelEx` (a Hyperlink in a TextBlock)
   and OK a WPF Button "_OK", none with an automation ID. They are pressed by UI

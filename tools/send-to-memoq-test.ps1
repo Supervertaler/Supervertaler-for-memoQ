@@ -138,6 +138,10 @@ public class FakeMemoQ : IMemoQWindows
 
     public bool IsRunning() { return Running; }
 
+    public long UnresponsiveUntilMs = -1;      // memoQ busy unwinding a dialogue
+    public long UnresponsiveAfterCancelMs = -1;
+    public bool Responsive() { Event("responsive?"); return Running && Now >= UnresponsiveUntilMs; }
+
     public string ModalDialogue()
     {
         if (!Running) return null;
@@ -168,6 +172,9 @@ public class FakeMemoQ : IMemoQWindows
         if (!Running || group == ButtonMissing) return false;
         if (Tab != "rpPreparation") return false; // only the shown tab's buttons exist
         if (IgnorePresses > 0) { IgnorePresses--; return true; }
+        // The live run of 21 December 2026: a press while memoQ was still
+        // unwinding Pre-translate opened a dialogue nobody could identify.
+        if (Now < UnresponsiveUntilMs) { pending = "LostDialogue"; pendingAt = Now + 500; Unanswered = "LostDialogue"; return true; }
         if (group == "rpgPreparationSegmentStatus")
         {
             if (caption != "Change Segment Status") return false;
@@ -229,7 +236,7 @@ public class FakeMemoQ : IMemoQWindows
             if (SelectorOpensAfterMs >= 0) { pending = "PreTranslateTMAndCorporaSelectorForm"; pendingAt = Now + SelectorOpensAfterMs; }
         }
         else if (dialogue == "ProgressForm" && control == "bClose") { Modal = null; progressEndsAt = -1; }
-        else if (control == "bCancel") Modal = null;
+        else if (control == "bCancel") { Modal = null; if (UnresponsiveAfterCancelMs >= 0) UnresponsiveUntilMs = Now + UnresponsiveAfterCancelMs; }
         if ("ok:" + dialogue + "/" + control == CloseMemoQOn) { Running = false; Modal = null; } // the press went through, then memoQ went
         return true;
     }
@@ -522,6 +529,14 @@ Check (-not $none.Invoke($null, @('TMs: 1, LiveDocs corpora: 0'))) 'a TM selecte
 Check (-not $none.Invoke($null, @('TMs: 0, LiveDocs corpora: 10'))) 'a corpus selected is not none'
 Check (-not $none.Invoke($null, @(''))) 'an empty count is not none'
 Check (-not $none.Invoke($null, @('TMs: -'))) 'a count without numbers is not none'
+# Live run of 21 December 2026: "All" (memoQ's default for a project with TMs)
+# was taken for none, because only the digits were read.
+foreach ($c in @('TMs: All, LiveDocs corpora: 0', 'TMs: All, LiveDocs corpora: All', 'TMs: 0, LiveDocs corpora: All',
+                 'TMs: 3, LiveDocs corpora: 0', 'TMs: 00, LiveDocs corpora: 0', 'TMs: 0', 'LiveDocs corpora: 0',
+                 'TM-ek: 0, LiveDocs korpuszok: 0', 'TMs: 0, LiveDocs corpora: 0 (all)', 'TMs: 0; LiveDocs corpora: 0', $null)) {
+    Check (-not $none.Invoke($null, @($c))) "TM count `"$c`" is not none (only the exact 0/0 text is)"
+}
+Check ($none.Invoke($null, @(' TMs:  0 ,  LiveDocs corpora: 0 '))) 'extra spaces around the exact 0/0 text are still none'
 
 # ---- 2. the sequencer ---------------------------------------------------------
 Write-Host '--- 2. the send, against a fake memoQ'
@@ -590,8 +605,17 @@ Check ($r.Outcome -eq 'Done' -and (Count $r.Log 'press:rpgPreparationTranslation
 $r = Send { param($f) $f.PreOpensAfterMs = 12000 }
 Check ($r.Outcome -eq 'Done' -and (Count $r.Log 'press:rpgPreparationTranslations') -eq 2) 'a 12 s Pre-translate dialogue: waited for, pressed once for each of its two openings'
 
+# Live run of 21 December 2026: Pre-translate's posted Cancel, then the
+# ribbon press 14 ms later, while memoQ was still unwinding the dialogue.
+$r = Send { param($f) $f.UnresponsiveAfterCancelMs = 1500 }
+$logA = @($r.Log); $i = [Array]::IndexOf($logA, 'press:rpgPreparationSegmentStatus')
+Check ($r.Outcome -eq 'Done' -and $i -gt 1 -and $logA[$i - 2] -eq 'responsive?' -and $logA[$i - 1] -eq 'tab:rpPreparation') "memoQ busy for 1.5 s after Cancel: waited until it answered, then pressed, then Done ($($r.Outcome): $($r.Message))"
+$r = Send { param($f) $f.UnresponsiveAfterCancelMs = 60000 }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*did not respond*' -and -not $r.Reset -and (Count $r.Log 'press:rpgPreparationSegmentStatus') -eq 0) "memoQ never answers after Cancel: stopped before pressing anything more, no status changed ($($r.Message))"
+Ended $r 'memoQ never answers'
+
 $r = Send { param($f) $f.Unanswered = 'ChangeSegmentStatusForm' }
-Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*did not answer*' -and $r.Message -like '*"Change segment status"*' -and $r.Message -notlike '*another window*') 'memoQ does not answer which window it shows (first live run): says so, not "another window"'
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*could not tell which window*' -and $r.Message -like '*"Change segment status"*' -and $r.Message -notlike '*another window*') 'memoQ does not answer which window it shows (first live run): says so, not "another window"'
 Check ((Count $r.Log 'ok:ChangeSegmentStatusForm/bOK') -eq 0 -and $r.Fake.Modal -eq 'ChangeSegmentStatusForm') 'and presses nothing, leaving the dialogue open'
 Ended $r 'memoQ does not answer'
 
@@ -650,6 +674,19 @@ $ops = @($r.Log | Where-Object { $_ -like 'ok:*' -or $_ -like 'named:*' })
 Check ($r.Outcome -eq 'Done' -and ($ops -join ',') -eq 'ok:PreTranslateAndStatisticsNewForm/llSelectTMsAndCorpora,named:Deselect all,named:OK,ok:PreTranslateAndStatisticsNewForm/bCancel,ok:ChangeSegmentStatusForm/bOK,ok:PreTranslateAndStatisticsNewForm/llSelectTMsAndCorpora,named:Deselect all,named:OK,ok:PreTranslateAndStatisticsNewForm/btnOk') "if Cancel keeps nothing: deselected again just before OK, then Done ($($ops -join ','))"
 Check ($r.Message -like $noTms -and $r.Fake.SavedTmCount -eq 'TMs: 0, LiveDocs corpora: 0') 'and the message says so, and the project has no TMs after the OK'
 Ended $r 'TMs deselected twice'
+
+# "All" is not none: memoQ's default for a project with TMs (the live run
+# of 21 December 2026 accepted it and would have pre-translated with them).
+foreach ($c in @('TMs: All, LiveDocs corpora: 0', 'TMs: All, LiveDocs corpora: All', 'TMs: 3, LiveDocs corpora: 0', 'TMs: ?')) {
+    $r = Send { param($f) $f.SavedTmCount = $c }
+    $ops = @($r.Log | Where-Object { $_ -like 'ok:*' -or $_ -like 'named:*' })
+    Check ($r.Outcome -eq 'Done' -and ($ops -join ',').StartsWith('ok:PreTranslateAndStatisticsNewForm/llSelectTMsAndCorpora,named:Deselect all,named:OK,ok:PreTranslateAndStatisticsNewForm/bCancel,ok:ChangeSegmentStatusForm/bOK')) "Pre-translate shows `"$c`": deselected before the reset ($($ops -join ','))"
+    Check ($r.Fake.SavedTmCount -eq 'TMs: 0, LiveDocs corpora: 0') "  and the project ends with no TMs (`"$c`")"
+}
+$r = Send { param($f) $f.SavedTmCount = 'TMs: All, LiveDocs corpora: 0'; $f.DeselectIgnored = $true }
+Check ($r.Outcome -eq 'Stopped' -and -not $r.Reset -and $r.Message -like '*still shows*TMs: All*' -and (Count $r.Log 'ok:ChangeSegmentStatusForm/bOK') -eq 0 -and (Count $r.Log 'ok:PreTranslateAndStatisticsNewForm/btnOk') -eq 0) '"TMs: All" still shown after deselecting: stopped before any reset'
+$r = Send { param($f) $f.SavedTmCount = 'TM-ek: 0, LiveDocs korpuszok: 0'; $f.DeselectIgnored = $true }
+Check ($r.Outcome -eq 'Stopped' -and -not $r.Reset -and (Count $r.Log 'ok:ChangeSegmentStatusForm/bOK') -eq 0) 'a count in another language: never taken for none, stopped before any reset'
 
 # The live finding: a stop after the first look, before any reset, has
 # already changed the project's TM choice, so "nothing was changed" is wrong.
