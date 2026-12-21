@@ -66,8 +66,11 @@ public class FakeMemoQ : IMemoQWindows
     public bool? Fragments = false;
     public string TmCount = "TMs: 0, LiveDocs corpora: 0";
     // memoQ's saved Pre-translate choice for the project: what Pre-translate
-    // opens with, saved again only by its OK (read with REA, 21 December 2026).
+    // opens with. memoQ's code saves it on Pre-translate's OK (REA), but live
+    // the selector's OK kept it through Pre-translate's Cancel (21 December
+    // 2026). SelectorOkKeeps picks the live behaviour; false is the code's.
     public string SavedTmCount = "TMs: 0, LiveDocs corpora: 0";
+    public bool SelectorOkKeeps = true;
     public int SelectorOpensAfterMs = 400;     // -1: never
     public int DeselectLinks = 2;              // TMs and corpora
     public int DeselectWorksTimes = 99;        // then "Deselect all" is not found
@@ -249,6 +252,7 @@ public class FakeMemoQ : IMemoQWindows
             Modal = "PreTranslateAndStatisticsNewForm";
             if (deselectPressed && !DeselectIgnored) TmCount = "TMs: 0, LiveDocs corpora: 0";
             deselectPressed = false;
+            if (SelectorOkKeeps) SavedTmCount = TmCount;
             return 1;
         }
         return 0;
@@ -629,14 +633,34 @@ $r = Send { param($f) $f.Cancel = $cts; $f.CancelEvent = 'ok:PreTranslateAndStat
 Check ($r.Outcome -eq 'Cancelled' -and $r.Message -like '*Pre-translate was started*') "cancelled as Pre-translate's OK goes in: says Pre-translate was started ($($r.Message))"
 
 # A real job (21 December 2026): 12 TMs selected in Pre-translate.
+$noTms = '*Pre-translate now has no TMs or LiveDocs corpora selected for this project*'
 $r = Send { param($f) $f.SavedTmCount = 'TMs: 12, LiveDocs corpora: 3' }
 Check ($r.Outcome -eq 'Done') "12 TMs and 3 corpora selected: deselected, then Done ($($r.Message))"
 $ops = @($r.Log | Where-Object { $_ -like 'ok:*' -or $_ -like 'named:*' })
-Check (($ops -join ',') -eq 'ok:PreTranslateAndStatisticsNewForm/llSelectTMsAndCorpora,named:Deselect all,named:OK,ok:PreTranslateAndStatisticsNewForm/bCancel,ok:ChangeSegmentStatusForm/bOK,ok:PreTranslateAndStatisticsNewForm/llSelectTMsAndCorpora,named:Deselect all,named:OK,ok:PreTranslateAndStatisticsNewForm/btnOk') "deselected before the reset, and again just before OK (Cancel kept nothing) ($($ops -join ','))"
-Check ((Count $r.Log 'named:Deselect all') -eq 2) 'one "Deselect all" press per opening, however many TMs (it presses both links at once)'
-Check ($r.Message -like "*Pre-translate now has no TMs or LiveDocs corpora selected for this project*" -and (NoDash $r.Message)) 'and the message says memoQ now remembers no TMs for the project'
-Check ($r.Fake.SavedTmCount -eq 'TMs: 0, LiveDocs corpora: 0') '(the fake memoQ saved the choice on OK, as memoQ does)'
+Check (($ops -join ',') -eq 'ok:PreTranslateAndStatisticsNewForm/llSelectTMsAndCorpora,named:Deselect all,named:OK,ok:PreTranslateAndStatisticsNewForm/bCancel,ok:ChangeSegmentStatusForm/bOK,ok:PreTranslateAndStatisticsNewForm/btnOk') "deselected before the reset; the second look finds them still deselected, as seen live ($($ops -join ','))"
+Check ((Count $r.Log 'named:Deselect all') -eq 1) 'one "Deselect all" press per opening that needs it, however many TMs (it presses both links at once)'
+Check ($r.Message -like $noTms -and (NoDash $r.Message)) 'and the message says memoQ now remembers no TMs for the project'
+Check ($r.Fake.SavedTmCount -eq 'TMs: 0, LiveDocs corpora: 0') '(the fake memoQ kept the choice, as memoQ did live)'
 Ended $r 'TMs deselected'
+
+# memoQ's code as read (the choice saved only on Pre-translate's OK): the
+# second look finds the TMs back, and deselects them again.
+$r = Send { param($f) $f.SavedTmCount = 'TMs: 12, LiveDocs corpora: 3'; $f.SelectorOkKeeps = $false }
+$ops = @($r.Log | Where-Object { $_ -like 'ok:*' -or $_ -like 'named:*' })
+Check ($r.Outcome -eq 'Done' -and ($ops -join ',') -eq 'ok:PreTranslateAndStatisticsNewForm/llSelectTMsAndCorpora,named:Deselect all,named:OK,ok:PreTranslateAndStatisticsNewForm/bCancel,ok:ChangeSegmentStatusForm/bOK,ok:PreTranslateAndStatisticsNewForm/llSelectTMsAndCorpora,named:Deselect all,named:OK,ok:PreTranslateAndStatisticsNewForm/btnOk') "if Cancel keeps nothing: deselected again just before OK, then Done ($($ops -join ','))"
+Check ($r.Message -like $noTms -and $r.Fake.SavedTmCount -eq 'TMs: 0, LiveDocs corpora: 0') 'and the message says so, and the project has no TMs after the OK'
+Ended $r 'TMs deselected twice'
+
+# The live finding: a stop after the first look, before any reset, has
+# already changed the project's TM choice, so "nothing was changed" is wrong.
+$r = Send { param($f) $f.SavedTmCount = 'TMs: 12, LiveDocs corpora: 0'; $f.StatusOpensAfterMs = -1 }
+Check ($r.Outcome -eq 'Stopped' -and -not $r.Reset -and $r.Message -like '*No row was changed*' -and $r.Message -like $noTms -and $r.Message -notlike '*Nothing was changed*' -and (NoDash $r.Message)) "stopped after deselecting, before the reset: no row changed, and the TMs are now deselected ($($r.Message))"
+Ended $r 'stopped after deselecting'
+
+$cts = New-Object Threading.CancellationTokenSource
+$r = Send { param($f) $f.SavedTmCount = 'TMs: 12, LiveDocs corpora: 0'; $f.Cancel = $cts; $f.CancelEvent = 'ok:PreTranslateAndStatisticsNewForm/bCancel' } $cts
+Check ($r.Outcome -eq 'Cancelled' -and -not $r.Reset -and $r.Message -like '*No row was changed*' -and $r.Message -like $noTms) "cancelled after deselecting: says no row changed and the TMs are deselected ($($r.Message))"
+Ended $r 'cancelled after deselecting'
 
 $r = Send { param($f) $f.SavedTmCount = 'TMs: 12, LiveDocs corpora: 0'; $f.DeselectLinks = 0 }
 Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*Deselect all*' -and $r.Message -like '*Nothing was changed*' -and -not $r.Reset) 'Deselect all not found: stopped before any reset, nothing changed'
@@ -648,11 +672,11 @@ Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*did not open*' -and $r.M
 Check ($r.Fake.Modal -eq 'PreTranslateAndStatisticsNewForm') 'and Pre-translate is left open'
 
 $r = Send { param($f) $f.SavedTmCount = 'TMs: 12, LiveDocs corpora: 0'; $f.DeselectIgnored = $true }
-Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*still shows*TMs: 12*' -and $r.Message -like '*Nothing was changed*' -and (Count $r.Log 'ok:ChangeSegmentStatusForm/bOK') -eq 0) 'TMs still selected after deselecting: stopped before any reset, says what memoQ shows'
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*still shows*TMs: 12*' -and $r.Message -like '*No row was changed*' -and $r.Message -like '*may now have a different choice of TMs*' -and $r.Message -notlike $noTms -and (Count $r.Log 'ok:ChangeSegmentStatusForm/bOK') -eq 0) 'TMs still selected after the selector''s OK: stopped before any reset, says what memoQ shows and that the TM choice may have changed'
 Check ($r.Fake.Modal -eq 'PreTranslateAndStatisticsNewForm' -and (Count $r.Log 'ok:PreTranslateAndStatisticsNewForm/btnOk') -eq 0) 'and Pre-translate is left open, OK not pressed'
 
-$r = Send { param($f) $f.SavedTmCount = 'TMs: 12, LiveDocs corpora: 0'; $f.DeselectWorksTimes = 1 }
-Check ($r.Outcome -eq 'Stopped' -and $r.Reset -and $r.Message -like '*already reset to Not started*' -and $r.Message -like '*keeps its text*' -and $r.Message -like '*nothing was pre-translated*') 'second deselect fails after the reset: stopped, and says exactly what state the rows are in'
+$r = Send { param($f) $f.SavedTmCount = 'TMs: 12, LiveDocs corpora: 0'; $f.DeselectWorksTimes = 1; $f.SelectorOkKeeps = $false }
+Check ($r.Outcome -eq 'Stopped' -and $r.Reset -and $r.Message -like '*already reset to Not started*' -and $r.Message -like '*keeps its text*' -and $r.Message -like '*nothing was pre-translated*' -and $r.Message -like $noTms) 'second deselect fails after the reset: stopped, and says exactly what state the rows and TMs are in'
 Check ((Count $r.Log 'ok:PreTranslateAndStatisticsNewForm/btnOk') -eq 0 -and $r.Fake.SavedTmCount -eq 'TMs: 12, LiveDocs corpora: 0') 'and Pre-translate was never confirmed, so the project keeps its TMs'
 
 $r = Send { param($f) $f.Fragments = $null }

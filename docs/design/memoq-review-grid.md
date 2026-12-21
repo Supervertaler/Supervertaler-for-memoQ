@@ -47,14 +47,19 @@ Consequences:
   read the count back as 0/0; then Cancel; (2-3) reset the statuses; (4) open
   Pre-translate again and do all of (1) again, since memoQ reopens it with the
   project's saved choices; (5) OK. Anything that cannot be put right in (1) stops the
-  send with nothing changed.
-- **memoQ saves the TM choice for the project on Pre-translate's OK, and only
-  there** (read with REA in MemoQ.Project 12.7:
+  send with no row changed (the TM choice may be, see below).
+- **The TM choice outlives Pre-translate's Cancel.** In memoQ's code (MemoQ.Project
+  12.7.22, read with REA) the project's choice is written in one place only:
   `PreTranslateAndStatisticsController.ExecutePreTranslationAndStatistics` sets
-  `ProjectPreferences.PreTransResourceFilter` and saves `Preferences-project.xml`;
-  the selector's own OK only changes the open dialogue, and Cancel saves nothing). So
-  after a send that deselected them, an ordinary Pre-translate of that project has no
-  TMs or corpora either, and the send's final message says so. Supervertaler does not
+  `ProjectPreferences.PreTransResourceFilter` and saves `Preferences-project.xml`
+  after Pre-translate's OK; the selector's OK changes a fresh copy held by the open
+  dialogue. Yet a live check on 21 December 2026 (deselect, selector OK, Pre-translate
+  Cancel, reopen) showed the deselection kept, and the live result wins. So once the
+  selector's OK has gone in, every message the send ends with says Pre-translate now
+  has no TMs or corpora for the project, including a stop before any row changed.
+  "TMs: All" is its own mode: no filter stored, meaning every TM of the project,
+  later ones included. The selector always stores an explicit list (ticking every TM
+  stores those TMs), so the selector cannot bring "All" back. Supervertaler does not
   restore them: memoQ holds the preferences in memory and would overwrite a file
   edit, and pressing Select all would choose more than the translator had.
 - **The TM selector is WPF** (`PreTranslateTMAndCorporaSelectorForm`, one

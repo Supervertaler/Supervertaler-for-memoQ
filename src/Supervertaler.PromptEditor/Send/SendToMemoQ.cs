@@ -79,10 +79,12 @@ namespace Supervertaler.PromptEditor.Send
     /// selected). So Pre-translate is opened first, checked and put right
     /// (TMs and LiveDocs corpora deselected), and cancelled; only then are the
     /// statuses reset and Pre-translate opened again, put right again and
-    /// confirmed. memoQ saves Pre-translate's TM choice for the project only on
-    /// its OK (PreTranslateAndStatisticsController.ExecutePreTranslationAndStatistics,
-    /// read with REA), so the cancelled first pass changes nothing, and the
-    /// second pass has to deselect them again.</para>
+    /// confirmed. In memoQ's code (MemoQ.Project 12.7, read with REA) the
+    /// project's TM choice is saved only after Pre-translate's OK, yet a live
+    /// check on 21 December 2026 showed a deselection made in the selector
+    /// still there after Pre-translate's Cancel. So once the selector's OK has
+    /// gone in, the send treats the TM choice as changed, whatever happens
+    /// next, and every message says so; the second pass checks it again.</para>
     ///
     /// <para>The send is announced to the plugin before the reset and ended in
     /// a finally (step 1, SendInProgress), so rows with nothing staged give no
@@ -135,6 +137,9 @@ namespace Supervertaler.PromptEditor.Send
         private CancellationToken _cancel;
         private bool _reset;
         private bool _preTranslating;
+        /// <summary>The TM selector's OK went in: memoQ may keep a new TM choice for the project.</summary>
+        private bool _selectorConfirmed;
+        /// <summary>And Pre-translate then read "TMs: 0, LiveDocs corpora: 0".</summary>
         private bool _resourcesDeselected;
 
         /// <param name="beginSend">Opens the plugin's send window and returns its token (POST /v1/send/begin).</param>
@@ -160,6 +165,7 @@ namespace Supervertaler.PromptEditor.Send
             _cancel = cancel;
             _reset = false;
             _preTranslating = false;
+            _selectorConfirmed = false;
             _resourcesDeselected = false;
             try
             {
@@ -222,10 +228,7 @@ namespace Supervertaler.PromptEditor.Send
                     "memoQ's Pre-translate did not finish within " + (int)PreTranslateWait.TotalMinutes
                     + " minutes. It may still be running; check memoQ.");
 
-                var remembered = _resourcesDeselected
-                    ? " memoQ's Pre-translate now has no TMs or LiveDocs corpora selected for this project; select them "
-                      + "again in Pre-translate when you need them."
-                    : "";
+                var remembered = _resourcesDeselected ? " " + NoTmsNow : "";
                 return details == null
                     ? Finish(Outcome.Done, "Sent to memoQ. Pre-translate finished, and the staged translations are in the document." + remembered)
                     : Finish(Outcome.DoneWithWarnings, "Sent to memoQ, but memoQ reported warnings (shown below). "
@@ -273,7 +276,7 @@ namespace Supervertaler.PromptEditor.Send
         /// Opens Pre-translate, checks it and puts right what can be (scope,
         /// TMs and corpora), and cancels it, before any status changes. A
         /// Pre-translate that cannot be made acceptable stops the send here,
-        /// with nothing changed.
+        /// with no row changed (the TM choice may be, see the class note).
         /// </summary>
         private void CheckPreTranslateFirst()
         {
@@ -281,12 +284,12 @@ namespace Supervertaler.PromptEditor.Send
             Open(TranslateGroup, null, PreTranslateDialogue, "Pre-translate");
             PreparePreTranslate();
 
-            // Its Cancel saves nothing (memoQ saves Pre-translate's choices on OK).
+            // Cancel changes no row. It may keep the TM choice made above (seen
+            // live), so the flags about it stay set.
             Require(_ui.Press(PreTranslateDialogue, "bCancel"), PreTranslateDialogue,
                 "Supervertaler could not press Cancel in Pre-translate after checking it.");
             WaitUntil(() => _ui.ModalDialogue() == null, TimeSpan.FromSeconds(10),
-                "memoQ's Pre-translate did not close after Cancel. Close it yourself; nothing was changed in memoQ.");
-            _resourcesDeselected = false;
+                "memoQ's Pre-translate did not close after Cancel. Close it yourself. " + Undone());
             _log("Pre-translate is acceptable; cancelled it before changing any status");
         }
 
@@ -363,7 +366,11 @@ namespace Supervertaler.PromptEditor.Send
                 StopIn(ResourceDialogue, "Supervertaler could not find \"Deselect all\" in " + what + ".");
             _log("Deselect all pressed " + pressed + " time(s)");
 
-            if (_ui.PressNamed(ResourceDialogue, "OK") != 1)
+            // Recorded before anything else can throw: once the selector's OK
+            // went in, memoQ may keep the new choice for the project.
+            var ok = _ui.PressNamed(ResourceDialogue, "OK");
+            if (ok > 0) _selectorConfirmed = true;
+            if (ok != 1)
                 StopIn(ResourceDialogue, "Supervertaler could not press OK in " + what + ".");
             WaitUntil(() => _ui.ModalDialogue() != ResourceDialogue, TimeSpan.FromSeconds(10),
                 "memoQ's " + what + " dialogue did not close after OK. It is left open for you. " + Undone());
@@ -536,11 +543,26 @@ namespace Supervertaler.PromptEditor.Send
             return string.IsNullOrEmpty(title) ? (string.IsNullOrEmpty(id) ? "a dialogue" : id) : "\"" + title + "\"";
         }
 
-        private string Undone() =>
-            _preTranslating ? "Every row's status was reset to Not started and Pre-translate was started; check the document in memoQ."
-            : _reset ? "Every row's status was already reset to Not started; nothing was pre-translated. Every row in the "
-                       + "active document keeps its text, but has the status Not started, so confirmed rows need confirming again."
-            : "Nothing was changed in memoQ.";
+        internal const string NoTmsNow =
+            "memoQ's Pre-translate now has no TMs or LiveDocs corpora selected for this project; select them "
+            + "again in Pre-translate when you need them.";
+
+        internal const string TmsMayHaveChanged =
+            "memoQ's Pre-translate may now have a different choice of TMs and LiveDocs corpora for this project; "
+            + "check it in Pre-translate.";
+
+        /// <summary>What the send changed in memoQ, for a message that stops it.</summary>
+        private string Undone()
+        {
+            var rows = _preTranslating ? "Every row's status was reset to Not started and Pre-translate was started; check the document in memoQ."
+                : _reset ? "Every row's status was already reset to Not started; nothing was pre-translated. Every row in the "
+                           + "active document keeps its text, but has the status Not started, so confirmed rows need confirming again."
+                : _selectorConfirmed ? "No row was changed."
+                : "Nothing was changed in memoQ.";
+            return _resourcesDeselected ? rows + " " + NoTmsNow
+                : _selectorConfirmed ? rows + " " + TmsMayHaveChanged
+                : rows;
+        }
 
         private void WaitUntil(Func<bool> done, TimeSpan limit, string why)
         {
