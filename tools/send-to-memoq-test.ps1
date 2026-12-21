@@ -608,8 +608,8 @@ Check ($r.Outcome -eq 'Done' -and (Count $r.Log 'press:rpgPreparationTranslation
 # Live run of 21 December 2026: Pre-translate's posted Cancel, then the
 # ribbon press 14 ms later, while memoQ was still unwinding the dialogue.
 $r = Send { param($f) $f.UnresponsiveAfterCancelMs = 1500 }
-$logA = @($r.Log); $i = [Array]::IndexOf($logA, 'press:rpgPreparationSegmentStatus')
-Check ($r.Outcome -eq 'Done' -and $i -gt 1 -and $logA[$i - 2] -eq 'responsive?' -and $logA[$i - 1] -eq 'tab:rpPreparation') "memoQ busy for 1.5 s after Cancel: waited until it answered, then pressed, then Done ($($r.Outcome): $($r.Message))"
+$logA = @($r.Log | Where-Object { $_ -notlike 'log:*' }); $iPress = [Array]::IndexOf($logA, 'press:rpgPreparationSegmentStatus')
+Check ($r.Outcome -eq 'Done' -and $iPress -gt 1 -and $logA[$iPress - 2] -eq 'responsive?' -and $logA[$iPress - 1] -eq 'tab:rpPreparation') "memoQ busy for 1.5 s after Cancel: waited until it answered, then pressed, then Done ($($r.Outcome); $(($logA[[Math]::Max(0,$iPress-4)..$iPress]) -join ","))"
 $r = Send { param($f) $f.UnresponsiveAfterCancelMs = 60000 }
 Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*did not respond*' -and -not $r.Reset -and (Count $r.Log 'press:rpgPreparationSegmentStatus') -eq 0) "memoQ never answers after Cancel: stopped before pressing anything more, no status changed ($($r.Message))"
 Ended $r 'memoQ never answers'
