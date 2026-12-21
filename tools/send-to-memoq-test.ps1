@@ -621,9 +621,12 @@ Check ($r.Outcome -eq 'Cancelled') 'translator cancels at the first option: Canc
 
 $cts = New-Object Threading.CancellationTokenSource
 $r = Send { param($f) $f.Cancel = $cts; $f.CancelEvent = 'ok:ChangeSegmentStatusForm/bOK' } $cts
-Check ($r.Outcome -eq 'Cancelled' -and $r.Message -like '*already reset*') 'window closed during the send: Cancelled, says the statuses were reset'
+Check ($r.Outcome -eq 'Cancelled' -and $r.Message -like '*already reset*') "window closed during the send: Cancelled, says the statuses were reset ($($r.Outcome): $($r.Message))"
 Check ((Count $r.Log 'ok:PreTranslateAndStatisticsNewForm/btnOk') -eq 0) 'window closed during the send: Pre-translate never confirmed'
 Ended $r 'window closed during the send'
+$cts = New-Object Threading.CancellationTokenSource
+$r = Send { param($f) $f.Cancel = $cts; $f.CancelEvent = 'ok:PreTranslateAndStatisticsNewForm/btnOk' } $cts
+Check ($r.Outcome -eq 'Cancelled' -and $r.Message -like '*Pre-translate was started*') "cancelled as Pre-translate's OK goes in: says Pre-translate was started ($($r.Message))"
 
 # A real job (21 December 2026): 12 TMs selected in Pre-translate.
 $r = Send { param($f) $f.SavedTmCount = 'TMs: 12, LiveDocs corpora: 3' }
@@ -657,7 +660,7 @@ Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*fragment*' -and $r.Messa
 $r = Send { param($f) $f.Fragments = $true }
 Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*fragment*' -and -not $r.Reset) 'fragment assembly ticked: stopped before any reset'
 $r = Send { param($f) $f.UseMT = $false }
-Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*machine translation*' -and -not $r.Reset -and $r.Fake.Modal -eq 'PreTranslateAndStatisticsNewForm') "MT unticked in Pre-translate: stopped before any reset, Pre-translate left open'
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*machine translation*' -and -not $r.Reset -and $r.Fake.Modal -eq 'PreTranslateAndStatisticsNewForm') "MT unticked in Pre-translate: stopped before any reset, Pre-translate left open"
 
 $r = Send { param($f) $f.FailSelect = 'rbNewNotStarted' }
 Check ($r.Outcome -eq 'Stopped' -and (Count $r.Log 'ok:ChangeSegmentStatusForm/bOK') -eq 0 -and $r.Fake.Modal -eq 'ChangeSegmentStatusForm') 'new status not settable: stopped, OK not pressed, dialogue left open'

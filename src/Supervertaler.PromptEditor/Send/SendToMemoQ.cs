@@ -255,9 +255,11 @@ namespace Supervertaler.PromptEditor.Send
             Require(_ui.SelectOption(StatusDialogue, "rbNewNotStarted"), StatusDialogue,
                 "Supervertaler could not choose the new status Not started in Change segment status.");
 
-            Require(_ui.Press(StatusDialogue, "bOK"), StatusDialogue,
-                "Supervertaler could not press OK in Change segment status.");
-            _reset = true;
+            // Recorded before anything else can throw: once OK went in, memoQ is
+            // resetting, whatever stops the send next (a cancel included).
+            var pressed = _ui.Press(StatusDialogue, "bOK");
+            _reset = pressed;
+            Require(pressed, StatusDialogue, "Supervertaler could not press OK in Change segment status.");
             _log("OK pressed in Change segment status: statuses are being reset");
             _say("Step 3 of 5: resetting every row to Not started...");
 
@@ -299,9 +301,9 @@ namespace Supervertaler.PromptEditor.Send
             // saved choices, not those of the cancelled first look.
             PreparePreTranslate();
 
-            Require(_ui.Press(PreTranslateDialogue, "btnOk"), PreTranslateDialogue,
-                "Supervertaler could not press OK in Pre-translate.");
-            _preTranslating = true;
+            var pressed = _ui.Press(PreTranslateDialogue, "btnOk");
+            _preTranslating = pressed;
+            Require(pressed, PreTranslateDialogue, "Supervertaler could not press OK in Pre-translate.");
             _log("OK pressed in Pre-translate");
         }
 
