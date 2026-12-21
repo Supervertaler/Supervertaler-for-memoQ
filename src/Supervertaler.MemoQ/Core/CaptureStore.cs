@@ -112,6 +112,9 @@ namespace Supervertaler.MemoQ.Core
             public long Batch;
             public int IndexInBatch, BatchSize;
 
+            /// <summary>The last request the row arrived in, of any size: whether memoQ asked about it during a send (<see cref="CurrentBatch"/>).</summary>
+            public long LastAskedBatch;
+
             /// <summary>What the plugin last handed memoQ for the row, as tagged text in the source's tag numbers; null when nothing.</summary>
             public string Delivered;
 
@@ -204,6 +207,7 @@ namespace Supervertaler.MemoQ.Core
                     }
 
                     row.Source = seen.Source;
+                    row.LastAskedBatch = batch;
                     if (seen.Status.HasValue) row.Status = seen.Status;
 
                     // The largest request wins: a click on a row is a request
@@ -217,6 +221,12 @@ namespace Supervertaler.MemoQ.Core
                     }
                 }
             }
+        }
+
+        /// <summary>The number of the latest request recorded; a later one asked after this moment.</summary>
+        public static long CurrentBatch
+        {
+            get { lock (_lock) return _batch; }
         }
 
         /// <summary>Records what the plugin handed memoQ for a row. Nothing happens for a row not held.</summary>

@@ -130,6 +130,20 @@ namespace Supervertaler.PromptEditor
                 .GetAwaiter().GetResult().Dispose();
         }
 
+        /// <summary>
+        /// After a send: which staged translations are in memoQ, by the live
+        /// link (see Send\SendVerification). Called off the UI thread.
+        /// </summary>
+        public Send.SendVerification.Answer VerifySend(string token)
+        {
+            var response = _http.GetAsync(_base + "/v1/send/verify?limit=500&token=" + Uri.EscapeDataString(token ?? ""))
+                .GetAwaiter().GetResult();
+            var json = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            if (!response.IsSuccessStatusCode)
+                throw new InvalidOperationException(Deserialize<ErrorBody>(json)?.Error ?? ("HTTP " + (int)response.StatusCode));
+            return Deserialize<Send.SendVerification.Answer>(json);
+        }
+
         [DataContract]
         internal class SendBody
         {

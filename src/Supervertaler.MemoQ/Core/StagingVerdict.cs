@@ -202,6 +202,120 @@ namespace Supervertaler.MemoQ.Core
                 : target.IndexOf(staged, StringComparison.Ordinal) >= 0;
         }
 
+        // ---- after a Send to memoQ ------------------------------------------
+
+        /// <summary>A staged row that did not land after a send, and why, when that can be told.</summary>
+        public sealed class SendRow
+        {
+            /// <summary>The row's place in the document, from 1, counting each grid row memoQ asked about and each stretch it did not.</summary>
+            public int Number;
+            public string PartId;
+            public int Sentence;
+            public string Source;
+
+            /// <summary>not_asked, tags, not_delivered, empty or differs.</summary>
+            public string Reason;
+            public string Explanation;
+        }
+
+        public sealed class SendResult
+        {
+            public string DocumentName;
+            public int Staged, Landed;
+            public List<SendRow> NotLanded = new List<SendRow>();
+            public bool Truncated;
+
+            /// <summary>When the live link last brought anything for this document.</summary>
+            public DateTime LastUpdateUtc;
+        }
+
+        /// <summary>
+        /// After a send: every row of <paramref name="document"/> that has a
+        /// staged translation, compared by its words with the live link, as
+        /// <see cref="Build"/> compares them, and for each that did not land the
+        /// reason, from what the plugin recorded when memoQ asked about the row.
+        /// <paramref name="sinceBatch"/> is the last request before the send: a
+        /// row whose last request is no later was not asked about during it.
+        /// Linear in the document: one dictionary lookup per row.
+        /// </summary>
+        public static SendResult ForSend(PreviewStore.Part document, long sinceBatch, int maxRows)
+        {
+            var result = new SendResult { DocumentName = document.DocumentName };
+            var open = PreviewStore.Documents();
+            var pair = (document.SourceLangCode ?? "?") + "-" + (document.TargetLangCode ?? "?");
+
+            foreach (var paragraph in LiveRows.For(document, open))
+            {
+                var part = paragraph.Part;
+                if (part.UpdatedUtc > result.LastUpdateUtc) result.LastUpdateUtc = part.UpdatedUtc;
+                var target = LiveRows.Words(part.Target);
+                var count = paragraph.Sentences.Count;
+
+                var anyStaged = false;
+                for (var n = 0; n < count; n++)
+                {
+                    var s = paragraph.Sentences[n];
+                    var variants = StagedTranslations.VariantsOf(s.LookupSource, pair);
+                    if (variants.Count == 0) continue;
+                    anyStaged = true;
+                    Judge(result, part, s, n, count, variants, target, sinceBatch, maxRows);
+                }
+
+                // Staged as the whole paragraph, which memoQ then split into rows.
+                if (!anyStaged && count > 1)
+                {
+                    var whole = StagedTranslations.VariantsOf(part.Source, pair);
+                    if (whole.Count > 0) Judge(result, part, paragraph.Sentences[0], 0, 1, whole, target, sinceBatch, maxRows);
+                }
+            }
+            return result;
+        }
+
+        private static void Judge(SendResult result, PreviewStore.Part part, LiveRows.Sentence s, int n, int count,
+            List<StagedTranslations.Entry> variants, string target, long sinceBatch, int maxRows)
+        {
+            result.Staged++;
+            if (target.Length > 0 && variants.Any(v => Lands(LiveRows.Words(v.Target), target, count == 1)))
+            {
+                result.Landed++;
+                return;
+            }
+            if (result.NotLanded.Count >= maxRows) { result.Truncated = true; return; }
+
+            var reason = WhyNot(s.Row, target.Length == 0, sinceBatch);
+            result.NotLanded.Add(new SendRow
+            {
+                Number = s.Ordinal + 1,
+                PartId = part.PartId,
+                Sentence = count > 1 ? n + 1 : 0,
+                Source = Short(s.Source),
+                Reason = reason.Key,
+                Explanation = reason.Value
+            });
+        }
+
+        /// <summary>
+        /// Why a staged row's words are not in memoQ, from the plugin's record
+        /// of the row. memoQ tells a plugin nothing about a row it does not ask
+        /// for, so a locked row and one a filter left out read the same.
+        /// </summary>
+        internal static KeyValuePair<string, string> WhyNot(CaptureStore.Row row, bool empty, long sinceBatch)
+        {
+            if (row != null && row.TagNote != null && row.Delivered == null)
+                return new KeyValuePair<string, string>("tags",
+                    "Not delivered: the staged translation's tags are not this row's own. Stage it again with this row's tags.");
+            if (row == null || row.LastAskedBatch <= sinceBatch)
+                return new KeyValuePair<string, string>("not_asked",
+                    "memoQ did not ask for this row during the send. It may be locked, or left out of Pre-translate.");
+            if (row.Delivered == null)
+                return new KeyValuePair<string, string>("not_delivered",
+                    "memoQ asked for this row, but no staged translation matched it exactly when it did.");
+            if (empty)
+                return new KeyValuePair<string, string>("empty", "Delivered, but the row is empty in memoQ.");
+            return new KeyValuePair<string, string>("differs",
+                "Delivered, but memoQ shows other text: changed in memoQ since, or memoQ kept a match of its own.");
+        }
+
         /// <summary>A sentence a person can act on, rather than four numbers.</summary>
         public static string Note(Result r)
         {

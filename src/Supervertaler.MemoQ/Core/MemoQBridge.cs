@@ -307,6 +307,7 @@ namespace Supervertaler.MemoQ.Core
                 case "POST /v1/staged/clear": HandleStagedClear(ctx); return;
                 case "POST /v1/send/begin": HandleSendBegin(ctx); return;
                 case "POST /v1/send/end": HandleSendEnd(ctx); return;
+                case "GET /v1/send/verify": HandleSendVerify(ctx); return;
                 case "GET /v1/prompts": HandlePromptList(ctx); return;
                 case "GET /v1/prompt": HandlePromptGet(ctx); return;
                 case "POST /v1/prompt": HandlePromptSave(ctx); return;
@@ -1167,6 +1168,50 @@ namespace Supervertaler.MemoQ.Core
         {
             var ended = SendInProgress.End(Query(ctx)["token"]);
             TryWrite(ctx, 200, Json(new SendBody { Ok = true, Ended = ended }));
+        }
+
+        /// <summary>
+        /// After a Send to memoQ: which of the document's staged translations are
+        /// in memoQ now, by the live link, and why each other one is not (see
+        /// <see cref="StagingVerdict.ForSend"/>). <c>?token=</c> is the send's;
+        /// <c>quietMs</c> says how long the live link has brought nothing for the
+        /// document, so the companion window can wait for memoQ's last writes.
+        /// Not an assistant tool.
+        /// </summary>
+        private void HandleSendVerify(HttpListenerContext ctx)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            if (!SendInProgress.TryGetLast(Query(ctx)["token"], out var since, out var documentGuid))
+            {
+                TryWrite(ctx, 404, Json(new ErrorBody { Error = "That is not the latest Send to memoQ." }));
+                return;
+            }
+            var body = new SendVerifyBody { Connected = PreviewStore.ToolAlive };
+            var guid = documentGuid ?? PreviewStore.ActiveDocument();
+            var document = guid.HasValue ? PreviewStore.Documents().FirstOrDefault(d => d.DocumentGuid == guid.Value) : null;
+            if (document == null)
+            {
+                body.Problem = body.Connected
+                    ? "the live link has no rows for the document that was sent"
+                    : "the Supervertaler preview tool is not connected to memoQ, so memoQ's rows cannot be read";
+                TryWrite(ctx, 200, Json(body));
+                return;
+            }
+
+            var max = Math.Min(5000, Math.Max(1, ParseInt(Query(ctx)["limit"], 200)));
+            var r = StagingVerdict.ForSend(document, since, max);
+            body.Document = r.DocumentName;
+            body.Staged = r.Staged;
+            body.Landed = r.Landed;
+            body.Truncated = r.Truncated;
+            body.QuietMs = r.LastUpdateUtc == DateTime.MinValue ? -1 : (long)(DateTime.UtcNow - r.LastUpdateUtc).TotalMilliseconds;
+            body.Rows = r.NotLanded.Select(x => new SendVerifyRowBody
+            {
+                Number = x.Number, PartId = x.PartId, Sentence = x.Sentence == 0 ? (int?)null : x.Sentence,
+                Source = x.Source, Reason = x.Reason, Explanation = x.Explanation
+            }).ToArray();
+            body.Ms = sw.ElapsedMilliseconds;
+            TryWrite(ctx, 200, Json(body));
         }
 
         private void HandlePromptList(HttpListenerContext ctx)
@@ -3015,6 +3060,31 @@ namespace Supervertaler.MemoQ.Core
             /// <summary>Rows answered from a staged translation whose tags were not that row's own. Apart from the counts above, which compare words.</summary>
             [DataMember(Name = "tagIssues")] public int TagIssues { get; set; }
             [DataMember(Name = "tagProblems")] public StagedTagProblemBody[] TagProblems { get; set; }
+        }
+
+        [DataContract]
+        internal class SendVerifyBody
+        {
+            [DataMember(Name = "connected")] public bool Connected { get; set; }
+            [DataMember(Name = "problem", EmitDefaultValue = false)] public string Problem { get; set; }
+            [DataMember(Name = "document", EmitDefaultValue = false)] public string Document { get; set; }
+            [DataMember(Name = "staged")] public int Staged { get; set; }
+            [DataMember(Name = "landed")] public int Landed { get; set; }
+            [DataMember(Name = "truncated")] public bool Truncated { get; set; }
+            [DataMember(Name = "quietMs")] public long QuietMs { get; set; }
+            [DataMember(Name = "ms")] public long Ms { get; set; }
+            [DataMember(Name = "rows")] public SendVerifyRowBody[] Rows { get; set; }
+        }
+
+        [DataContract]
+        internal class SendVerifyRowBody
+        {
+            [DataMember(Name = "number")] public int Number { get; set; }
+            [DataMember(Name = "partId")] public string PartId { get; set; }
+            [DataMember(Name = "sentence", EmitDefaultValue = false)] public int? Sentence { get; set; }
+            [DataMember(Name = "source")] public string Source { get; set; }
+            [DataMember(Name = "reason")] public string Reason { get; set; }
+            [DataMember(Name = "explanation")] public string Explanation { get; set; }
         }
 
         [DataContract]

@@ -34,6 +34,12 @@ namespace Supervertaler.MemoQ.Core
         private static string _token;
         private static long _until; // Stopwatch timestamp; immune to clock changes
 
+        // The latest send, kept after it ends, for the check of what landed:
+        // its token, the last request before it and the document it was for.
+        private static string _lastToken;
+        private static long _startBatch;
+        private static Guid? _document;
+
         /// <summary>
         /// Opens a window of <paramref name="length"/> (cut to between one second
         /// and <see cref="Longest"/>) and returns its token, which
@@ -45,9 +51,14 @@ namespace Supervertaler.MemoQ.Core
             if (length > Longest) length = Longest;
 
             var token = Guid.NewGuid().ToString("N");
+            var batch = CaptureStore.CurrentBatch;
+            var document = PreviewStore.ActiveDocument();
             lock (Gate)
             {
                 _token = token;
+                _lastToken = token;
+                _startBatch = batch;
+                _document = document;
                 _until = Stopwatch.GetTimestamp() + (long)(length.TotalSeconds * Stopwatch.Frequency);
             }
             PluginLog.Write($"send to memoQ: started, unstaged rows get no result for at most {length.TotalSeconds:0} s");
@@ -68,6 +79,23 @@ namespace Supervertaler.MemoQ.Core
             }
             PluginLog.Write("send to memoQ: ended");
             return true;
+        }
+
+        /// <summary>
+        /// The send <paramref name="token"/> began, if it is the latest one: the
+        /// last request recorded before it (memoQ asked about a row during the
+        /// send when the row's last request is later) and the document the
+        /// cursor was in, which memoQ pre-translated (null when the live link
+        /// had none). It stays known after the send ends.
+        /// </summary>
+        public static bool TryGetLast(string token, out long startBatch, out Guid? document)
+        {
+            lock (Gate)
+            {
+                startBatch = _startBatch;
+                document = _document;
+                return !string.IsNullOrEmpty(token) && string.Equals(token, _lastToken, StringComparison.Ordinal);
+            }
         }
 
         /// <summary>Whether a send's window is open now.</summary>

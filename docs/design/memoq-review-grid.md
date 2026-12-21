@@ -542,6 +542,21 @@ Each step ships on its own and is useful alone; later steps build on earlier one
    shortcuts and the TM deselection. Useful at once with today's staging.
 3. **Verification after a send:** every staged row compared with the live link;
    rows that did not land listed with the reason (TM match, tags, locked).
+   *Built 21 December (branch claude/memoq-send-verify).* The plugin remembers, at
+   `/v1/send/begin`, the last translation request before the send and the document
+   the cursor is in; `CaptureStore.Row.LastAskedBatch` says whether memoQ asked
+   about a row after that. `StagingVerdict.ForSend` reuses `LiveRows.For` and
+   `Lands` (the compare_staged_to_grid comparison) and gives each staged row that
+   did not land one reason: `tags` (withheld), `not_asked` (locked, filtered,
+   or otherwise never requested: memoQ tells a plugin nothing about such rows, so
+   "locked" and "left out" cannot be told apart), `not_delivered`, `empty`,
+   `differs` (changed since, or memoQ kept its own match). Companion-only route
+   `GET /v1/send/verify?token=`; `Send\SendVerification` looks every 0.5 s until
+   all have landed, or the live link has been quiet 3 s and two looks agree, at
+   most 30 s, logging each look (the lag measurement). Linear in the document,
+   tested at 10,000 rows (`tools/send-verify-test.ps1`), except that
+   `LiveRows.Build` scans every row sharing a paragraph position's first six
+   characters: 5,000 rows that all begin alike take about 0.12 s.
 4. **The grid, read-only:** middle column, Prompt/Grid switch, Pop out; memoQ's live
    rows with staged text beside them; virtualised for 5,000 rows; clicking a row
    moves memoQ there.

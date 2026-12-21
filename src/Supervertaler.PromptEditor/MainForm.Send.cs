@@ -84,6 +84,7 @@ namespace Supervertaler.PromptEditor
                 _sending = new CancellationTokenSource();
                 _sendItem.Enabled = false;
                 SendToMemoQ.Result result;
+                string sendToken = null;
                 var notice = new SendStatusWindow();
                 try
                 {
@@ -108,7 +109,7 @@ namespace Supervertaler.PromptEditor
                         // Disposed on the send's own thread: it ends a helper still holding a press.
                         using (var windows = new UiaMemoQWindows())
                             return new SendToMemoQ(windows,
-                                () => bridge.BeginSend(SendToMemoQ.SendSeconds),
+                                () => sendToken = bridge.BeginSend(SendToMemoQ.SendSeconds),
                                 t => bridge.EndSend(t),
                                 say, log: SendLog.Write).Run(token);
                     }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
@@ -132,8 +133,23 @@ namespace Supervertaler.PromptEditor
                 }
 
                 if (IsDisposed) return;
+
+                // Which translations landed, once memoQ's writes have reached
+                // the live link (up to 30 s; the notice is gone by now).
+                SendVerification.Report check = null;
+                if (result.Outcome == SendToMemoQ.Outcome.Done && sendToken != null)
+                {
+                    _status.Text = "Checking which translations landed in memoQ...";
+                    var token = sendToken;
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    check = await Task.Run(() => SendVerification.Run(() => bridge.VerifySend(token), SendLog.Write,
+                        ms => Thread.Sleep(ms), () => clock.ElapsedMilliseconds));
+                    if (IsDisposed) return;
+                }
+
                 _status.Text = result.Message;
                 var text = result.Message;
+                if (check != null) text += "\n\n" + check.Summary;
                 if (!string.IsNullOrEmpty(result.Details))
                     text += "\n\nmemoQ reported:\n" + (result.Details.Length > 3000 ? result.Details.Substring(0, 3000) + " …" : result.Details);
                 // memoQ is in front by now (the ribbon press brings it there), and
@@ -145,8 +161,13 @@ namespace Supervertaler.PromptEditor
                 {
                     TopMost = true;
                     Activate();
+                    var allIn = check == null || (check.Checked && check.Landed >= check.Staged);
                     MessageBox.Show(this, text, caption, MessageBoxButtons.OK,
-                        result.Outcome == SendToMemoQ.Outcome.Done ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                        result.Outcome == SendToMemoQ.Outcome.Done && allIn ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                    if (check?.Details != null && check.Staged - check.Landed > SendVerification.ListedInMessage)
+                        using (var report = new ReportDialog("Send to memoQ: translations that did not land", check.Details,
+                                   "https://docs.supervertaler.com/memoq/mcp-server/"))
+                            report.ShowDialog(this);
                 }
                 finally { TopMost = wasTopMost; }
             }
