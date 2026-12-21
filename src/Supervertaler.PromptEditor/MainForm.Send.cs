@@ -71,7 +71,7 @@ namespace Supervertaler.PromptEditor
                     + "Not started, then run memoQ's Pre-translate, pressing OK in both dialogues itself.\n\n"
                     + "• Rows keep their text, but confirmed rows will need confirming again.\n"
                     + "• Rows with a staged translation get it; every other row is left as it is.\n"
-                    + "• memoQ comes to the front. Please do not click in memoQ until this window says it has finished.\n\n"
+                    + "• memoQ comes to the front. Please do not click in memoQ while the notice in the corner of the screen is shown.\n\n"
                     + "Send now?",
                     caption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
                 if (go != DialogResult.Yes) return;
@@ -80,13 +80,23 @@ namespace Supervertaler.PromptEditor
                 _sending = new CancellationTokenSource();
                 _sendItem.Enabled = false;
                 SendToMemoQ.Result result;
+                var notice = new SendStatusWindow();
                 try
                 {
+                    notice.ShowNearMemoQ();
                     var token = _sending.Token;
                     Action<string> say = line =>
                     {
                         // Never let a closing window break the send itself.
-                        try { if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(() => _status.Text = line)); }
+                        try
+                        {
+                            if (IsHandleCreated && !IsDisposed)
+                                BeginInvoke(new Action(() =>
+                                {
+                                    _status.Text = line;
+                                    if (!notice.IsDisposed) notice.SetStep(line);
+                                }));
+                        }
                         catch (InvalidOperationException) { }
                     };
                     result = await Task.Factory.StartNew(() =>
@@ -111,6 +121,7 @@ namespace Supervertaler.PromptEditor
                 }
                 finally
                 {
+                    notice.Dispose();
                     _sending.Dispose();
                     _sending = null;
                     if (!IsDisposed) _sendItem.Enabled = true;

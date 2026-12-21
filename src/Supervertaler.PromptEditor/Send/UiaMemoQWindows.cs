@@ -125,7 +125,12 @@ namespace Supervertaler.PromptEditor.Send
 
             // A new window: whatever a pending press opened has appeared.
             EndPress("a new window is up (" + WindowTitle(h) + ")");
-            var id = Call("automation id of " + WindowTitle(h), uia => Text(uia.ElementFromHandle(h), AutomationIdProperty));
+            // The form's own name, through Windows (milliseconds); UI Automation
+            // (3 s a question in the third live run) only when that fails.
+            var id = ControlName(h);
+            SendLog.Write("name of " + WindowTitle(h) + " through Windows: " + (id ?? "no answer"));
+            if (string.IsNullOrEmpty(id))
+                id = Call("automation id of " + WindowTitle(h), uia => Text(uia.ElementFromHandle(h), AutomationIdProperty));
             if (id == null) return "";
             _knownWindow = h;
             _knownId = id;
@@ -151,50 +156,25 @@ namespace Supervertaler.PromptEditor.Send
 
         // ---- the ribbon -------------------------------------------------------
 
-        public string SelectedRibbonTab()
-        {
-            if (!IsRunning()) return null;
-            EndPress("reading the ribbon");
-            var main = _main;
-            return Call("selected ribbon tab", uia =>
-            {
-                var root = uia.ElementFromHandle(main);
-                var known = root.FindFirst(TreeScope.Descendants, uia.CreatePropertyCondition(NameProperty, SendToMemoQ.RibbonTab));
-                if (known == null) return null;
-                var strip = uia.get_RawViewWalker().GetParentElement(known);
-                var tabs = strip?.FindAll(TreeScope.Children, uia.CreateTrueCondition());
-                for (var i = 0; tabs != null && i < tabs.get_Length(); i++)
-                {
-                    var tab = tabs.GetElement(i);
-                    if (IsTrue(tab.GetCurrentPropertyValue(IsSelectedProperty))) return Text(tab, NameProperty);
-                }
-                return null;
-            });
-        }
-
+        /// <summary>
+        /// Remembers the tab; the helper that presses the next ribbon button
+        /// shows it first, if it is not shown already. Asking UI Automation here
+        /// cost 3 to 4 s a question in the third live run.
+        /// </summary>
         public bool SelectRibbonTab(string tab)
         {
-            if (!IsRunning()) return false;
-            EndPress("selecting a ribbon tab");
-            var main = _main;
-            return Call("select ribbon tab " + tab, uia =>
-            {
-                var element = uia.ElementFromHandle(main)
-                    .FindFirst(TreeScope.Descendants, uia.CreatePropertyCondition(NameProperty, tab));
-                if (element == null || !(element.GetCurrentPattern(SelectionItemPattern) is IUIAutomationSelectionItemPattern select))
-                    return false;
-                select.Select();
-                Thread.Sleep(600); // DevExpress builds the page's buttons on showing it
-                return true;
-            });
+            _tab = tab;
+            return true;
         }
+
+        private string _tab;
 
         public bool PressRibbonButton(string group, string caption)
         {
             if (!IsRunning()) return false;
             EndPress("pressing again");
             return StartPress("ribbon " + group + " / " + (caption ?? "(first button)"),
-                new[] { "ribbon", _main.ToInt64().ToString(), group, caption ?? "-" }) != null;
+                new[] { "ribbon", _main.ToInt64().ToString(), group, caption ?? "-", _tab ?? "-" }) != null;
         }
 
         internal static bool SameCaption(string a, string b) =>
@@ -228,6 +208,8 @@ namespace Supervertaler.PromptEditor.Send
             EndPress("pressing " + control);
             var h = Dialogue(dialogue);
             if (h == IntPtr.Zero) return false;
+            var own = ControlHandle(h, control);
+            if (own != IntPtr.Zero && IsButton(own)) return PostClick(h, own, control);
             return StartPress(dialogue + " / " + control, ClickArgs(h, control)) != null;
         }
 
@@ -268,6 +250,22 @@ namespace Supervertaler.PromptEditor.Send
             if (on == true) { SendLog.Write(control + " is already on: nothing to do"); return true; }
             if (on == null) return false;
 
+            var own = ControlHandle(window, control);
+            if (own != IntPtr.Zero && IsButton(own))
+            {
+                // A click posted to the option's own window: memoQ handles it when
+                // it gets to it, and nobody waits on memoQ for it. Never followed
+                // by a helper's click: two clicks could undo each other.
+                if (!IsWindowEnabled(own)) { SendLog.Write(control + " is greyed out"); return false; }
+                PostMessage(own, BM_CLICK, IntPtr.Zero, IntPtr.Zero);
+                for (var i = 0; i < 16; i++)
+                {
+                    Thread.Sleep(125);
+                    if (IsOnIn(window, control) == true) { SendLog.Write(control + " ticked by a posted click"); return true; }
+                }
+                SendLog.Write(control + ": the posted click did not tick it within 2 s");
+                return false;
+            }
             var p = StartPressStatic("click " + control, ClickArgs(window, control));
             if (p == null) return false;
             Stop(p, "click " + control);
@@ -291,6 +289,12 @@ namespace Supervertaler.PromptEditor.Send
 
         internal static bool? IsOnIn(IntPtr window, string control)
         {
+            var own = ControlHandle(window, control);
+            if (own != IntPtr.Zero)
+            {
+                var state = Timed("checked state of " + control, () => CheckedState(own));
+                if (state != null) return state;
+            }
             return Call<bool?>("read " + control, uia =>
             {
                 var e = Find(uia, window, control);
@@ -300,6 +304,12 @@ namespace Supervertaler.PromptEditor.Send
 
         internal static string ReadTextIn(IntPtr window, string control)
         {
+            var own = ControlHandle(window, control);
+            if (own != IntPtr.Zero)
+            {
+                var text = Timed("text of " + control, () => WindowText(own));
+                if (text != null) return text;
+            }
             return Call("read " + control, uia =>
             {
                 var e = Find(uia, window, control);
@@ -316,6 +326,14 @@ namespace Supervertaler.PromptEditor.Send
         /// until it sees what the press did.
         /// </summary>
         internal static bool PressIn(IntPtr window, string control)
+        {
+            var own = ControlHandle(window, control);
+            if (own != IntPtr.Zero && IsButton(own)) return PostClick(window, own, control);
+            return PressThroughHelperIn(window, control);
+        }
+
+        /// <summary>The helper's press alone, for tools\send-to-memoq-test.ps1 (memoQ's ribbon is pressed this way).</summary>
+        internal static bool PressThroughHelperIn(IntPtr window, string control)
         {
             var p = StartPressStatic("press " + control, ClickArgs(window, control));
             if (p == null) return false;
@@ -378,14 +396,14 @@ namespace Supervertaler.PromptEditor.Send
             if (p == null) return;
             _presser = null;
             SendLog.Write("ending the press of " + _presserWhat + ": " + why);
-            Stop(p, _presserWhat);
+            Stop(p, _presserWhat, 200);
         }
 
-        private static void Stop(Process p, string what)
+        private static void Stop(Process p, string what, int graceMs = 1500)
         {
             try
             {
-                if (!p.WaitForExit(1500))
+                if (!p.WaitForExit(graceMs))
                 {
                     p.Kill();
                     p.WaitForExit(5000);
@@ -403,7 +421,7 @@ namespace Supervertaler.PromptEditor.Send
 
         /// <summary>
         /// The helper: <c>Supervertaler.PromptEditor.exe --send-to-memoq-press
-        /// ribbon &lt;main window&gt; &lt;group&gt; &lt;caption or -&gt;</c>,
+        /// ribbon &lt;main window&gt; &lt;group&gt; &lt;caption or -&gt; &lt;tab or -&gt;</c>,
         /// <c>hwnd &lt;the control's window&gt; &lt;name&gt;</c>, or
         /// <c>control &lt;dialogue window&gt; &lt;automation id&gt;</c>. Prints
         /// "pressed" or "missing", then presses, which may not return until memoQ's
@@ -420,6 +438,17 @@ namespace Supervertaler.PromptEditor.Send
                 if (args[1] == "ribbon")
                 {
                     var caption = args[4] == "-" ? null : args[4];
+                    if (args.Length > 5 && args[5] != "-")
+                    {
+                        // Show the tab first: DevExpress builds a page's buttons on showing it.
+                        var tab = uia.ElementFromHandle(window).FindFirst(TreeScope.Descendants, uia.CreatePropertyCondition(NameProperty, args[5]));
+                        if (tab?.GetCurrentPattern(SelectionItemPattern) is IUIAutomationSelectionItemPattern select
+                            && !IsTrue(tab.GetCurrentPropertyValue(IsSelectedProperty)))
+                        {
+                            select.Select();
+                            Thread.Sleep(600);
+                        }
+                    }
                     var g = uia.ElementFromHandle(window)
                         .FindFirst(TreeScope.Descendants, uia.CreatePropertyCondition(NameProperty, args[3]));
                     var buttons = g?.FindAll(TreeScope.Children, uia.CreateTrueCondition());
@@ -452,6 +481,13 @@ namespace Supervertaler.PromptEditor.Send
 
         internal static double[] ReadProgressIn(IntPtr window, string control)
         {
+            var own = ControlHandle(window, control);
+            if (own != IntPtr.Zero && ClassName(own).IndexOf("msctls_progress32", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                var pos = Timed("position of " + control, () => Message(own, PBM_GETPOS, IntPtr.Zero));
+                var max = Timed("maximum of " + control, () => Message(own, PBM_GETRANGE, IntPtr.Zero)); // FALSE: the high limit
+                if (pos != null && max != null) return new double[] { pos.Value, max.Value };
+            }
             return Call("read " + control, uia =>
             {
                 var e = Find(uia, window, control);
@@ -494,31 +530,18 @@ namespace Supervertaler.PromptEditor.Send
             EnumChildWindows(dialogue, (h, _) => { children.Add(h); return true; }, IntPtr.Zero);
 
             GetWindowThreadProcessId(dialogue, out var pid);
-            const int chars = 256;
-            var process = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, false, pid);
-            if (process == IntPtr.Zero)
+            using (var buffer = RemoteBuffer.Open(pid))
             {
-                SendLog.Write(name + ": could not open memoQ's process to read control names (" + Marshal.GetLastWin32Error() + ")");
-                return IntPtr.Zero;
-            }
-            var remote = VirtualAllocEx(process, IntPtr.Zero, new IntPtr(chars * 2), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-            var local = new byte[chars * 2];
-            try
-            {
-                if (remote == IntPtr.Zero) return IntPtr.Zero;
+                if (buffer == null)
+                {
+                    SendLog.Write(name + ": could not open memoQ's process to read control names");
+                    return IntPtr.Zero;
+                }
                 var unanswered = 0;
                 foreach (var child in children)
                 {
-                    if (SendMessageTimeout(child, GetControlNameMessage, new IntPtr(chars), remote,
-                            SMTO_ABORTIFHUNG, 2000, out var result) == IntPtr.Zero)
-                    {
-                        unanswered++;
-                        continue;
-                    }
-                    if (result.ToInt64() <= 0 || !ReadProcessMemory(process, remote, local, new IntPtr(local.Length), out _)) continue;
-                    var text = Encoding.Unicode.GetString(local);
-                    var end = text.IndexOf('\0');
-                    if (end >= 0) text = text.Substring(0, end);
+                    var text = buffer.ControlName(child);
+                    if (text == null) { unanswered++; continue; }
                     if (text == name)
                     {
                         SendLog.Write(name + " is window " + child.ToInt64().ToString("X") + " (" + children.Count
@@ -530,11 +553,161 @@ namespace Supervertaler.PromptEditor.Send
                               + ", " + sw.ElapsedMilliseconds + " ms");
                 return IntPtr.Zero;
             }
-            finally
+        }
+
+        /// <summary>
+        /// A buffer in memoQ's process for WM_GETCONTROLNAME, which writes its
+        /// answer into the caller's memory: that is memoQ's own memory. Freed on
+        /// every path by Dispose.
+        /// </summary>
+        private sealed class RemoteBuffer : IDisposable
+        {
+            private const int Chars = 256;
+            private readonly IntPtr _process, _remote;
+            private readonly byte[] _local = new byte[Chars * 2];
+
+            private RemoteBuffer(IntPtr process, IntPtr remote) { _process = process; _remote = remote; }
+
+            internal static RemoteBuffer Open(int pid)
             {
-                if (remote != IntPtr.Zero) VirtualFreeEx(process, remote, IntPtr.Zero, MEM_RELEASE);
-                CloseHandle(process);
+                var process = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, false, pid);
+                if (process == IntPtr.Zero) return null;
+                var remote = VirtualAllocEx(process, IntPtr.Zero, new IntPtr(Chars * 2), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+                if (remote == IntPtr.Zero) { CloseHandle(process); return null; }
+                return new RemoteBuffer(process, remote);
             }
+
+            /// <summary>The window's control name, "" for none, null when it did not answer within 2 s.</summary>
+            internal string ControlName(IntPtr window)
+            {
+                if (SendMessageTimeout(window, GetControlNameMessage, new IntPtr(Chars), _remote, SMTO_ABORTIFHUNG, 2000, out var result) == IntPtr.Zero)
+                    return null;
+                if (result.ToInt64() <= 0) return "";
+                Array.Clear(_local, 0, _local.Length);
+                if (!ReadProcessMemory(_process, _remote, _local, new IntPtr(_local.Length), out _)) return null;
+                var text = Encoding.Unicode.GetString(_local);
+                var end = text.IndexOf('\0');
+                return end >= 0 ? text.Substring(0, end) : text;
+            }
+
+            public void Dispose()
+            {
+                VirtualFreeEx(_process, _remote, IntPtr.Zero, MEM_RELEASE);
+                CloseHandle(_process);
+            }
+        }
+
+        /// <summary>
+        /// Posts a click to a button's own window. Posting waits for nothing: a
+        /// UI Automation press from this process could wait on memoQ for good
+        /// (second live run), and a helper's press costs about 3 s (third). It is
+        /// never followed by a second press, since a click already posted may
+        /// still arrive: the sequencer watches for what it did. Up to 3 s are
+        /// spent here only to log when the dialogue reacted.
+        /// </summary>
+        private static bool PostClick(IntPtr dialogue, IntPtr button, string control)
+        {
+            if (!IsWindowEnabled(button)) { SendLog.Write(control + " is greyed out"); return false; }
+            var sw = Stopwatch.StartNew();
+            if (!PostMessage(button, BM_CLICK, IntPtr.Zero, IntPtr.Zero))
+            {
+                SendLog.Write(control + ": the click could not be posted (" + Marshal.GetLastWin32Error() + ")");
+                return false;
+            }
+            while (sw.ElapsedMilliseconds < 3000)
+            {
+                Thread.Sleep(50);
+                if (!IsWindow(dialogue) || !IsWindowVisible(dialogue) || !IsWindowEnabled(dialogue))
+                {
+                    SendLog.Write(control + " pressed by a posted click; the dialogue reacted in " + sw.ElapsedMilliseconds + " ms");
+                    return true;
+                }
+            }
+            SendLog.Write(control + " pressed by a posted click; the dialogue had not reacted after 3 s");
+            return true;
+        }
+
+        /// <summary>
+        /// A standard Windows button (push, radio or check box) takes BM_CLICK;
+        /// WinForms' are, by class name. A control drawn some other way (a
+        /// DevExpress button) goes through the helper's UI Automation press.
+        /// </summary>
+        private static bool IsButton(IntPtr h)
+        {
+            var name = ClassName(h);
+            return name.Equals("Button", StringComparison.OrdinalIgnoreCase)
+                   || name.IndexOf(".BUTTON.", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>
+        /// The WinForms name of a window (the automation ID UI Automation
+        /// reports), asked through WM_GETCONTROLNAME; null when it does not answer.
+        /// </summary>
+        internal static string ControlName(IntPtr window)
+        {
+            GetWindowThreadProcessId(window, out var pid);
+            using (var buffer = RemoteBuffer.Open(pid))
+                return buffer == null ? null : buffer.ControlName(window);
+        }
+
+        /// <summary>
+        /// A check box's or radio button's state, through the control's own
+        /// accessibility object (MSAA): WinForms draws its buttons itself, so
+        /// BM_GETCHECK always answers 0 (measured 21 December 2026).
+        /// </summary>
+        private static bool? CheckedState(IntPtr control)
+        {
+            var style = GetWindowLong(control, GWL_STYLE) & 0xF;
+            if (style != BS_OWNERDRAW && (style == BS_AUTORADIOBUTTON || style == BS_RADIOBUTTON || style == BS_CHECKBOX || style == BS_AUTOCHECKBOX))
+                return Message(control, BM_GETCHECK, IntPtr.Zero) is long c ? c == 1 : (bool?)null;
+
+            var iid = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71"); // IAccessible
+            if (AccessibleObjectFromWindow(control, OBJID_CLIENT, ref iid, out var o) != 0 || o == null) return null;
+            try
+            {
+                var state = ((Accessibility.IAccessible)o).get_accState(0);
+                return (Convert.ToInt32(state) & 0x10) != 0; // STATE_SYSTEM_CHECKED
+            }
+            finally { Marshal.ReleaseComObject(o); }
+        }
+
+        private static string WindowText(IntPtr control)
+        {
+            var sb = new StringBuilder(32768);
+            return SendMessageTimeout(control, WM_GETTEXT, new IntPtr(sb.Capacity), sb, SMTO_ABORTIFHUNG, 2000, out _) == IntPtr.Zero
+                ? null : sb.ToString();
+        }
+
+        private static long? Message(IntPtr control, uint msg, IntPtr wParam) =>
+            SendMessageTimeout(control, msg, wParam, IntPtr.Zero, SMTO_ABORTIFHUNG, 2000, out var r) == IntPtr.Zero ? (long?)null : r.ToInt64();
+
+        private static string ClassName(IntPtr h)
+        {
+            var sb = new StringBuilder(256);
+            GetClassName(h, sb, sb.Capacity);
+            return sb.ToString();
+        }
+
+        /// <summary>A read through Windows, logged with its duration, given up after 5 s.</summary>
+        private static T Timed<T>(string what, Func<T> read)
+        {
+            var result = default(T);
+            string error = null;
+            var sw = Stopwatch.StartNew();
+            var thread = new Thread(() =>
+            {
+                try { result = read(); }
+                catch (Exception ex) { error = ex.GetType().Name + ": " + ex.Message; }
+            }) { IsBackground = true, Name = "Send to memoQ: Windows read" };
+            thread.SetApartmentState(ApartmentState.MTA);
+            thread.Start();
+            if (!thread.Join(5000))
+            {
+                SendLog.Write("Windows: " + what + ": no answer within 5 s");
+                return default(T);
+            }
+            SendLog.Write("Windows: " + what + " = " + Show(result) + (error == null ? "" : " (" + error + ")") + ", " + sw.ElapsedMilliseconds + " ms");
+            return result;
         }
 
         private static bool? IsOn(IUIAutomationElement e)
@@ -686,6 +859,18 @@ namespace Supervertaler.PromptEditor.Send
         [DllImport("kernel32.dll")] private static extern bool VirtualFreeEx(IntPtr process, IntPtr address, IntPtr size, uint type);
         [DllImport("kernel32.dll")] private static extern bool ReadProcessMemory(IntPtr process, IntPtr address, byte[] buffer, IntPtr size, out IntPtr read);
         [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+        [DllImport("user32.dll", SetLastError = true)] private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, IntPtr wParam, StringBuilder lParam, uint flags, uint timeoutMs, out IntPtr result);
+        [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hWnd, int index);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, StringBuilder name, int max);
+        [DllImport("oleacc.dll")]
+        private static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint objectId, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out object accessible);
+
+        private const uint BM_CLICK = 0x00F5, BM_GETCHECK = 0x00F0, WM_GETTEXT = 0x000D, PBM_GETRANGE = 0x0407, PBM_GETPOS = 0x0408;
+        private const uint OBJID_CLIENT = 0xFFFFFFFC;
+        private const int GWL_STYLE = -16;
+        private const int BS_CHECKBOX = 2, BS_AUTOCHECKBOX = 3, BS_RADIOBUTTON = 4, BS_AUTORADIOBUTTON = 9, BS_OWNERDRAW = 0xB;
 
         private const uint SMTO_ABORTIFHUNG = 0x0002;
         private const uint PROCESS_VM_OPERATION = 0x0008, PROCESS_VM_READ = 0x0010, PROCESS_VM_WRITE = 0x0020;

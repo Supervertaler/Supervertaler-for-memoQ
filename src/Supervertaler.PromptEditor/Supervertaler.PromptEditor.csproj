@@ -106,6 +106,7 @@
     <!-- FileSystem.DeleteDirectory to the Recycle Bin, for deleting a saved chat
          (ChatForm). A framework assembly, so nothing is deployed. -->
     <Reference Include="Microsoft.VisualBasic" />
+    <Reference Include="Accessibility" />
     <!-- For reading the Trados key store, which is JSON. -->
     <Reference Include="System.Runtime.Serialization" />
     <!-- For the font's own character map, which is how a missing icon

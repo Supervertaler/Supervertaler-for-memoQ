@@ -28,9 +28,10 @@ namespace Supervertaler.PromptEditor.Send
         /// <summary>That window's title, for messages.</summary>
         string ModalDialogueTitle();
 
-        /// <summary>The ribbon tab shown now (its internal name, e.g. rpEdit), or null.</summary>
-        string SelectedRibbonTab();
-
+        /// <summary>
+        /// Shows a ribbon tab (its internal name, e.g. rpPreparation). The real
+        /// one may do it as part of the next <see cref="PressRibbonButton"/>.
+        /// </summary>
         bool SelectRibbonTab(string tab);
 
         /// <summary>
@@ -180,20 +181,20 @@ namespace Supervertaler.PromptEditor.Send
             if (open != null)
                 Stop("memoQ has a window open (" + Title() + "). Close it and try again.");
 
+            // The Preparation tab stays shown afterwards: reading the tab the
+            // translator had and showing it again cost 6 to 8 s (third live run).
             string token = null;
-            string tabBefore = null;
             try
             {
                 token = _beginSend();
                 _log("plugin's send window opened");
-                tabBefore = _ui.SelectedRibbonTab();
 
                 var details = ResetStatuses();
                 if (details != null)
                     Stop("memoQ reported a problem while changing the statuses, so nothing was pre-translated: " + details);
 
                 PreTranslate();
-                _say("memoQ is pre-translating...");
+                _say("Step 4 of 4: memoQ is pre-translating...");
                 details = WaitForMemoQ(PreTranslateDialogue, PreTranslateWait,
                     "memoQ's Pre-translate did not finish within " + (int)PreTranslateWait.TotalMinutes
                     + " minutes. It may still be running; check memoQ.");
@@ -205,15 +206,6 @@ namespace Supervertaler.PromptEditor.Send
             }
             finally
             {
-                // Back to the tab the translator had, unless memoQ is showing
-                // something the translator now has to deal with.
-                try
-                {
-                    if (tabBefore != null && tabBefore != RibbonTab && _ui.IsRunning() && _ui.ModalDialogue() == null)
-                        _ui.SelectRibbonTab(tabBefore);
-                }
-                catch (Exception) { /* cosmetic */ }
-
                 if (token != null)
                 {
                     try { _endSend(token); _log("plugin's send window closed"); }
@@ -226,7 +218,7 @@ namespace Supervertaler.PromptEditor.Send
 
         private string ResetStatuses()
         {
-            _say("Resetting the status of every row in memoQ...");
+            _say("Step 1 of 4: opening Change segment status...");
             Open(StatusGroup, StatusButton, StatusDialogue, "Change segment status");
 
             Require(_ui.SelectOption(StatusDialogue, "rbActiveDoc"), StatusDialogue,
@@ -240,6 +232,7 @@ namespace Supervertaler.PromptEditor.Send
                 "Supervertaler could not press OK in Change segment status.");
             _reset = true;
             _log("OK pressed in Change segment status: statuses are being reset");
+            _say("Step 2 of 4: resetting every row to Not started...");
 
             return WaitForMemoQ(StatusDialogue, StepWait,
                 "memoQ did not finish changing the statuses. Nothing was pre-translated.");
@@ -249,7 +242,7 @@ namespace Supervertaler.PromptEditor.Send
 
         private void PreTranslate()
         {
-            _say("Starting Pre-translate in memoQ...");
+            _say("Step 3 of 4: opening Pre-translate...");
             Open(TranslateGroup, null, PreTranslateDialogue, "Pre-translate");
 
             Require(_ui.SelectOption(PreTranslateDialogue, "rbActiveDoc"), PreTranslateDialogue,
@@ -341,7 +334,7 @@ namespace Supervertaler.PromptEditor.Send
             for (var attempt = 1; attempt <= 2; attempt++)
             {
                 Check();
-                if (_ui.SelectedRibbonTab() != RibbonTab && !_ui.SelectRibbonTab(RibbonTab))
+                if (!_ui.SelectRibbonTab(RibbonTab))
                     Stop("Supervertaler could not show memoQ's Preparation tab. " + Undone());
 
                 _log("pressing " + what + " (attempt " + attempt + ")");

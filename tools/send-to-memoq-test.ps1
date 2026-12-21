@@ -318,6 +318,7 @@ public class OffScreenDialogue : Form
 Add-Type -ReferencedAssemblies @($RefCopy, 'System.Windows.Forms', 'System.Drawing') -TypeDefinition ($fakeCs + "`n" + ($dialogueCs -replace '(?m)^using [^;]+;\s*$', ''))
 
 $S = [Reflection.BindingFlags]'Static,NonPublic,Public'
+$I = [Reflection.BindingFlags]'Instance,NonPublic,Public'
 $checksT = $editor.GetType('Supervertaler.PromptEditor.Send.SendChecks', $true)
 $factsT = $editor.GetType('Supervertaler.PromptEditor.Send.SendChecks+Facts', $true)
 
@@ -407,7 +408,9 @@ $expected = @('press:rpgPreparationSegmentStatus', 'select:rbActiveDoc', 'select
 Check (($ops -join ',') -eq ($expected -join ',')) 'happy path: reset first, then Pre-translate, each OK pressed only after its options'
 $iBegin = [array]::IndexOf($r.Log, 'tab:rpPreparation')
 Check ($r.Begins -eq 1 -and $r.Ends -eq 1) 'happy path: send window opened once and closed once'
-Check ($r.Fake.Tab -eq 'rpEdit') 'happy path: the ribbon is back on the tab the translator had'
+Check ($r.Fake.Tab -eq 'rpPreparation' -and (@($r.Log | Where-Object { $_ -like 'tab:*' -and $_ -ne 'tab:rpPreparation' }).Count -eq 0)) 'happy path: the ribbon stays on Preparation (no tab read or restored: 6 to 8 s live)'
+$says = @($r.Log | Where-Object { $_ -like 'say:Step *' })
+Check (($says -join '|') -eq 'say:Step 1 of 4: opening Change segment status...|say:Step 2 of 4: resetting every row to Not started...|say:Step 3 of 4: opening Pre-translate...|say:Step 4 of 4: memoQ is pre-translating...') "happy path: the notice shows each of the four steps in turn ($($says -join ' | '))"
 Check ($r.Reset -and (NoDash $r.Message)) 'happy path: reports the reset; no em dash in the message'
 Check ((@($r.Log | Where-Object { $_ -like 'log:*' }).Count -ge 8) -and ($r.Log -contains 'log:OK pressed in Pre-translate') -and (@($r.Log | Where-Object { $_ -like 'log:finished: Done*' }).Count -eq 1)) 'happy path: every step is logged, ending with the outcome'
 Check ($r.Fake.Now -lt 60000) "happy path: took $([int]($r.Fake.Now/1000)) s of memoQ's time with a 7 s Pre-translate dialogue"
@@ -533,19 +536,44 @@ try {
     Check (Call 'SelectOptionIn' @($h, 'cbUseMT')) 'an option already on is accepted'
     $log3 = Get-Content (Join-Path $env:SV_TEST_DATA 'editor.log') -ErrorAction SilentlyContinue
     Check (($log3 -like '*cbUseMT is already on: nothing to do*').Count -ge 1 -and ($log3 -like '*click cbUseMT*').Count -eq 0) '...and nothing is clicked for it (the normal case in memoQ: its defaults are already right)'
-    Check (($log3 -like '*press click rbActiveDoc: helper * said pressed*').Count -ge 1) 'an option that is off is clicked by the helper, not from this process'
+    Check (($log3 -like '*rbActiveDoc ticked by a posted click*').Count -ge 1 -and ($log3 -like '*click rbActiveDoc: helper*').Count -eq 0) 'an option that is off is ticked by a posted click (no helper, nothing waits on memoQ)'
+    Check (($log3 -like '*Windows: checked state of cbUseMT = True*').Count -ge 1 -and ($log3 -like '*Windows: checked state of cbFragmentSearch = False*').Count -ge 1) 'option states are read through Windows (MSAA on the control), not UI Automation'
+    Check ((Call 'ControlName' @($h)) -eq 'TestDialogueForm') "the dialogue is named through Windows (WM_GETCONTROLNAME on the form)"
     Check (($log3 -like '*rbActiveDoc is window *').Count -ge 1) "controls are found by their own window's name, with no search of the dialogue"
     Check (($log3 -like '*searching the dialogue*' | Where-Object { $_ -notlike '*noSuch*' }).Count -eq 0) 'no tree search was needed for any control that exists'
     Check ((Call 'ReadTextIn' @($h, 'lbTMsAndCorporaCount')) -eq 'TMs: 0, LiveDocs corpora: 0') 'a label is read'
     Check ((Call 'ReadTextIn' @($h, 'rtbMain')) -like '*Segment 12*') 'a rich text box is read'
     $pr = Call 'ReadProgressIn' @($h, 'progressBarAll')
     Check ($pr -ne $null -and $pr[0] -eq 100 -and $pr[1] -eq 100) "a progress bar is read ($($pr -join '/'))"
+    $log3 = Get-Content (Join-Path $env:SV_TEST_DATA 'editor.log') -ErrorAction SilentlyContinue
+    Check (($log3 -like '*Windows: text of lbTMsAndCorporaCount = TMs: 0*').Count -ge 1 -and ($log3 -like '*Windows: position of progressBarAll = 100*').Count -ge 1 -and ($log3 -like '*Windows: maximum of progressBarAll = 100*').Count -ge 1) 'text and progress are read through Windows'
+    Check (@($log3 | Where-Object { $_ -like '*UI Automation:*' -and $_ -notlike '*noSuch*' }).Count -eq 0) 'no UI Automation call at all for controls that have a window of their own'
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $null = Call 'IsOnIn' @($h, 'cbUseMT'); $null = Call 'ReadTextIn' @($h, 'lbTMsAndCorporaCount')
+    Check ($sw.ElapsedMilliseconds -lt 1000) "a lookup and a read take $($sw.ElapsedMilliseconds) ms together (UI Automation: 3 s each, live)"
     Check (Call 'PressIn' @($h, 'bOK')) 'a button is pressed'
     $deadline = [DateTime]::Now.AddSeconds(5)
     while ($form.OkClicks -lt 1 -and [DateTime]::Now -lt $deadline) { Start-Sleep -Milliseconds 50 }
     Check ($form.OkClicks -eq 1) 'and the button saw exactly one click'
+    $log3 = Get-Content (Join-Path $env:SV_TEST_DATA 'editor.log') -ErrorAction SilentlyContinue
+    Check (($log3 -like '*bOK pressed by a posted click*').Count -ge 1) 'the button was pressed by a posted click'
     Check (-not (Call 'PressIn' @($h, 'noSuchButton'))) 'pressing a missing button fails'
     Check ($form.Location.X -le -30000) 'the test window stayed off screen'
+
+    # The notice during a send: topmost by its style, never taking the focus. Built, never shown.
+    $nt = $editor.GetType('Supervertaler.PromptEditor.Send.SendStatusWindow', $true)
+    $notice = [Activator]::CreateInstance($nt, $true)
+    try {
+        $cp = $nt.GetProperty('CreateParams', $I).GetValue($notice)
+        $swa = $nt.GetProperty('ShowWithoutActivation', $I).GetValue($notice)
+        Check ((($cp.ExStyle -band 0x08000008) -eq 0x08000008) -and $swa) 'the notice is topmost and never activated (WS_EX_TOPMOST, WS_EX_NOACTIVATE in its style)'
+        $texts = @($notice.Controls[0].Controls | ForEach-Object { $_.Text }) -join ' '
+        Check ($texts -like "*please don't click in memoQ*" -and (NoDash $texts)) "the notice says not to click, with no em dash ($texts)"
+        $nt.GetMethod('SetStep', $I).Invoke($notice, @('Step 2 of 4: resetting every row to Not started...'))
+        Check ($notice.Controls[0].Controls[1].Text -like 'Step 2 of 4*') 'the notice shows the step it is given'
+        Check (-not $notice.IsHandleCreated) 'and no window was made for it in this test'
+    }
+    finally { $notice.Dispose() }
 }
 finally {
     $form.CloseFromAnyThread()
@@ -581,7 +609,7 @@ $dialogueCs
 `$form.Controls['bOK'].add_Click({
     Add-Content -Path '$events' -Value 'click'
     `$sw = [Diagnostics.Stopwatch]::StartNew()
-    while (`$sw.ElapsedMilliseconds -lt 25000) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 10 }
+    while (`$sw.ElapsedMilliseconds -lt 8000) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 10 }
     Add-Content -Path '$events' -Value 'click returned'
 })
 `$quit = New-Object Windows.Forms.Timer
@@ -603,21 +631,35 @@ try {
     Check ($line -ne $null) 'the busy test window started in its own process'
     $bh = [IntPtr][long]($line -replace 'HWND ', '')
     function Call($name, $a) { return $uiaT.GetMethod($name, $S).Invoke($null, $a) }
-    Check (Call 'PressIn' @($bh, 'bOK')) 'the busy button is pressed through the helper'
+    function Clicks { return @(Get-Content $events -ErrorAction SilentlyContinue | Where-Object { $_ -eq 'click' }).Count }
+    function WaitReturned($n) {
+        $deadline = [DateTime]::Now.AddSeconds(30)
+        while (@(Get-Content $events -ErrorAction SilentlyContinue | Where-Object { $_ -eq 'click returned' }).Count -lt $n -and [DateTime]::Now -lt $deadline) { Start-Sleep -Milliseconds 250 }
+    }
+
+    # A posted click: nothing waits on the busy click, and no second press follows.
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    Check (Call 'PressIn' @($bh, 'bOK')) 'the busy button is pressed by a posted click'
+    Check ($sw.ElapsedMilliseconds -lt 4500) "and the press came back in $($sw.ElapsedMilliseconds) ms although the click stays busy for 8 s"
     Start-Sleep -Milliseconds 300
-    Check ((Get-Content $events -ErrorAction SilentlyContinue) -contains 'click' -and -not ((Get-Content $events) -contains 'click returned')) 'and its click is still busy'
-    $deadline = [DateTime]::Now.AddSeconds(40)
-    while (-not ((Get-Content $events -ErrorAction SilentlyContinue) -contains 'click returned') -and [DateTime]::Now -lt $deadline) { Start-Sleep -Milliseconds 250 }
+    Check ((Clicks) -eq 1 -and -not ((Get-Content $events) -contains 'click returned')) 'its click is still busy, and it was clicked exactly once (no helper press after it)'
+    WaitReturned 1
+
+    # The helper (memoQ's ribbon is pressed this way): pressed, pending, ended.
+    Check (Call 'PressThroughHelperIn' @($bh, 'bOK')) 'the busy button is pressed through the helper'
+    Start-Sleep -Milliseconds 300
+    Check ((Clicks) -eq 2 -and @(Get-Content $events | Where-Object { $_ -eq 'click returned' }).Count -eq 1) 'and its click is still busy'
+    WaitReturned 2
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $on = Call 'IsOnIn' @($bh, 'cbUseMT')
-    Check ($on -eq $true -and $sw.ElapsedMilliseconds -lt 5000) "once the click has returned, UI Automation answers at once ($($sw.ElapsedMilliseconds) ms)"
+    Check ($on -eq $true -and $sw.ElapsedMilliseconds -lt 5000) "once the click has returned, the state is read at once ($($sw.ElapsedMilliseconds) ms)"
 }
 finally {
     if (-not $busy.HasExited) { $busy.Kill() }
 }
 $log = Get-Content (Join-Path $env:SV_TEST_DATA 'editor.log') -ErrorAction SilentlyContinue
 Check (@($log | Where-Object { $_ -like '*helper for test press bOK ended (its press was still pending)*' }).Count -ge 1) 'the log says the helper was ended with its press pending'
-Check (@($log | Where-Object { $_ -like '*UI Automation: read cbUseMT = True*' }).Count -ge 1) "every UI Automation call is in the harness's own editor.log, not the real one"
+Check (@($log | Where-Object { $_ -like '*Windows: checked state of cbUseMT = True*' }).Count -ge 1) "every read is in the harness's own editor.log, not the real one"
 
 Write-Host ''
 Write-Host "SEND TO MEMOQ TEST COMPLETE - $fails failure(s)"
