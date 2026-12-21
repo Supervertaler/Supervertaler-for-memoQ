@@ -471,11 +471,16 @@ namespace Supervertaler.PromptEditor.Send
                 }
                 else if (now == "")
                 {
-                    // A window without a name, perhaps on its way to being one of
-                    // the above, or one UI Automation got no answer about (20 s a
-                    // question). A minute, then it is something for the translator.
-                    if (unnamedSince < 0) unnamedSince = _nowMs();
-                    else if (_nowMs() - unnamedSince > 60000) StopForeign(now, "while it worked");
+                    // A window Supervertaler cannot name (memoQ's main window is
+                    // disabled, so memoQ is busy): it may be memoQ's own Progress
+                    // window, not recognised, during a Pre-translate of 1,900 rows.
+                    // Busy until it is gone, within the step's limit; never taken
+                    // for finished, and never stopped for after a minute.
+                    if (unnamedSince < 0)
+                    {
+                        unnamedSince = _nowMs();
+                        _log("memoQ shows a window Supervertaler does not recognise; waiting until it closes");
+                    }
                 }
                 else if (now != step)
                 {

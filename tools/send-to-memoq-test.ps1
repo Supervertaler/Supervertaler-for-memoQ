@@ -804,6 +804,21 @@ Ended $r 'Pre-translate that never ends'
 $r = Send { param($f) $f.ForeignAfterPre = 'MessageBoxForm' }
 Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*another window*' -and $r.Fake.Modal -eq 'MessageBoxForm') "a message from memoQ after Pre-translate: stopped, left for the translator"
 
+# Live run of 21 December 2026: a nameless window hid memoQ's Progress window,
+# and an unrecognised window was stopped for after a minute. A Pre-translate of
+# 1,900 rows whose Progress is not recognised must be waited for, not ended.
+$r = Send { param($f) $f.Unanswered = 'ProgressForm'; $f.PreRunsMs = 10 * 60 * 1000 }
+Check ($r.Outcome -eq 'Done' -and $r.Fake.Now -ge 10 * 60 * 1000) "Progress not recognised for 10 minutes: waited until it closed, then Done ($($r.Outcome), $([int]($r.Fake.Now / 1000)) s)"
+Check (@($r.Log | Where-Object { $_ -like 'log:*does not recognise*' }).Count -ge 1) 'and the log says it waited for a window it does not recognise'
+Ended $r 'Progress not recognised'
+
+$r = Send { param($f) $f.Unanswered = 'ProgressForm'; $f.PreNeverEnds = $true }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*did not finish*' -and $r.Fake.Now -ge 25 * 60 * 1000) 'an unrecognised window that never closes: waited the full 25 minutes, then stopped'
+Ended $r 'unrecognised window never closes'
+
+$r = Send { param($f) $f.ForeignAfterPre = '#32770' }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*another window*' -and $r.Fake.Now -lt 5 * 60 * 1000) "a Windows message box during Pre-translate: stopped at once, left for the translator ($([int]($r.Fake.Now / 1000)) s)"
+
 $r = Send { param($f) $f.ButtonMissing = 'rpgPreparationSegmentStatus' }
 Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*interface language*') 'status button not found (another interface language): stopped, says why'
 
@@ -932,6 +947,94 @@ try {
 finally {
     $sel.CloseFromAnyThread()
 }
+
+# ---- 3b. which window is memoQ's dialogue ---------------------------------
+# Live run of 21 December 2026: a nameless WinForms window owned by memoQ's
+# main window, above the Progress window, was taken for the dialogue. The
+# choice now prefers a named form, then a message box, then a form with a title
+# bar, and passes over (and logs) anything else.
+Write-Host '--- 3b. the dialogue among memoQ''s windows'
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+using System;
+using System.Threading;
+using System.Windows.Forms;
+
+public class OffScreenOwnedSet
+{
+    public Form Main, Progress, Popup, Titled;
+    public IntPtr MainH, ProgressH, PopupH, TitledH;
+
+    static Form Make(string name, bool caption)
+    {
+        var f = new NoActivateForm { Name = name, Text = caption ? name : "", ShowInTaskbar = false,
+            StartPosition = FormStartPosition.Manual, Location = new System.Drawing.Point(-32000, -32000),
+            Size = new System.Drawing.Size(300, 120) };
+        if (!caption) f.FormBorderStyle = FormBorderStyle.None;
+        return f;
+    }
+
+    class NoActivateForm : Form
+    {
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams
+        {
+            get { CreateParams p = base.CreateParams; p.ExStyle |= 0x08000000 | 0x00000080; return p; }
+        }
+    }
+
+    public static OffScreenOwnedSet Start()
+    {
+        var set = new OffScreenOwnedSet();
+        var ready = new ManualResetEventSlim(false);
+        var thread = new Thread(delegate ()
+        {
+            set.Main = Make("MainForm", true);
+            set.Main.Shown += delegate
+            {
+                set.MainH = set.Main.Handle;
+                set.Progress = Make("ProgressForm", true);
+                set.Progress.Show(set.Main);
+                set.ProgressH = set.Progress.Handle;
+                // Shown last, so it is above Progress, like the live one.
+                set.Popup = Make("", false);
+                set.Popup.Show(set.Main);
+                set.PopupH = set.Popup.Handle;
+                ready.Set();
+            };
+            Application.Run(set.Main);
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.IsBackground = true;
+        thread.Start();
+        ready.Wait(15000);
+        return set;
+    }
+
+    public void Do(Action a) { Main.Invoke(a); }
+    public void HideProgress() { Do(delegate { Progress.Hide(); }); }
+    public void AddTitled() { Do(delegate { Titled = Make("", true); Titled.Show(Main); TitledH = Titled.Handle; }); }
+    public void Close() { Main.BeginInvoke(new Action(Main.Close)); }
+}
+'@
+$set = [OffScreenOwnedSet]::Start()
+try {
+    function Choose {
+        $names = [System.Collections.Generic.Dictionary[IntPtr,string]]::new()
+        $seen = [System.Collections.Generic.HashSet[IntPtr]]::new()
+        $a = [object[]]::new(4)
+        $a[0] = $set.MainH; $a[1] = [int]$PID; $a[2] = $names; $a[3] = $seen
+        return $uiaT.GetMethod('ChooseModal', $S).Invoke($null, $a)
+    }
+    Check ((Choose) -eq $set.ProgressH) 'with a nameless popup above it, memoQ''s Progress window is still chosen, by its name'
+    $log4 = Get-Content (Join-Path $env:SV_TEST_DATA 'editor.log') -ErrorAction SilentlyContinue
+    $passed = @($log4 | Where-Object { $_ -like "*passed over a window without a name or title bar: $($set.PopupH.ToInt64().ToString('X')) *" }) | Select-Object -Last 1
+    Check ($passed -like '*class WindowsForms10.Window*owner main*at *size*style*ex*') "and the popup is logged once with what it is ($passed)"
+    $set.HideProgress()
+    Check ((Choose) -eq [IntPtr]::Zero) 'the nameless popup alone is never taken for a dialogue'
+    $set.AddTitled()
+    Check ((Choose) -eq $set.TitledH) 'a form with a title bar but no name is taken (as an unknown window: the send then waits for it)'
+}
+finally { $set.Close() }
 
 # ---- 4. a press that stays pending, in another process --------------------
 # memoQ's ribbon click does not return while the dialogue it opened is open.

@@ -77,6 +77,18 @@ Consequences:
   window answers `WM_NULL`; a dialogue is also found when it is an unowned WinForms form
   on the main window's thread; and when none is found, editor.log lists memoQ's visible
   windows.
+- **Which window is the dialogue.** While memoQ's main window is disabled, the
+  candidates are its visible, enabled windows owned by the main window, then those on
+  its thread with no owner. A named WinForms form wins (memoQ's dialogues all have a
+  name), then a Windows message box (always foreign: the send stops), then a WinForms
+  form with a title bar. Anything else is passed over and logged with its class,
+  owner, place and styles: in the live run of 21 December 2026 (e15e647) a nameless
+  WinForms window owned by the main window sat above the Progress window and was taken
+  for the dialogue, so Progress was never seen and each step ended only after 15 s of
+  quiet. A window the send cannot name counts as memoQ being busy until it closes,
+  within the step's limit (25 minutes for Pre-translate); "finished" after 15 s
+  applies only when no window at all is up. It used to be stopped for after a minute,
+  which would have ended a long Pre-translate whose Progress was not recognised.
 - **Never open a dialogue with UI Automation's Invoke.** Measured live on 21 December
   2026: an Invoke that opens a modal dialogue does not return while the dialogue is
   open, and meanwhile memoQ answers no UI Automation request from any process (the

@@ -98,55 +98,103 @@ namespace Supervertaler.PromptEditor.Send
             }
         }
 
-        /// <summary>
-        /// The modal window: memoQ's enabled, visible window while its main
-        /// window is disabled. One owned by the main window first. Failing that,
-        /// a WinForms dialogue on the main window's thread with no such owner:
-        /// ShowDialog() without an owner takes the thread's active window, and
-        /// with none active (memoQ not in front after a posted Cancel) the
-        /// dialogue has no owner at all. ShowDialog disables every other window
-        /// of that thread, so an enabled one there is the dialogue.
-        /// </summary>
+        /// <summary>The class of a standard Windows dialogue, such as a message box.</summary>
+        internal const string MessageBoxClass = "#32770";
+
+        // Per spell of memoQ's main window being disabled: the names asked so
+        // far (a window's name does not change), and the windows passed over
+        // and already logged. Both are emptied when the main window is enabled.
+        private readonly Dictionary<IntPtr, string> _names = new Dictionary<IntPtr, string>();
+        private readonly HashSet<IntPtr> _skipped = new HashSet<IntPtr>();
+        private bool _loggedNone;
+
+        /// <summary>The modal window while memoQ's main window is disabled; see <see cref="ChooseModal"/>.</summary>
         private IntPtr ModalHandle()
         {
             if (!IsRunning() || IsWindowEnabled(_main)) return IntPtr.Zero;
-            var mainThread = GetWindowThreadProcessId(_main, out _);
-            IntPtr owned = IntPtr.Zero, unowned = IntPtr.Zero;
-            EnumWindows((h, _) =>
-            {
-                if (h == _main || !IsWindowVisible(h) || !IsWindowEnabled(h)) return true;
-                var thread = GetWindowThreadProcessId(h, out var pid);
-                if (pid != _pid) return true;
-                if (OwnedByMain(h)) { owned = h; return false; }
-                if (unowned == IntPtr.Zero && thread == mainThread && IsFormDialogue(h)) unowned = h;
-                return true;
-            }, IntPtr.Zero);
-            if (owned != IntPtr.Zero) return owned;
-            if (unowned != IntPtr.Zero && unowned != _loggedUnowned)
-            {
-                _loggedUnowned = unowned;
-                SendLog.Write("a dialogue not owned by memoQ's main window: " + Describe(unowned));
-            }
-            return unowned;
+            return ChooseModal(_main, _pid, _names, _skipped);
         }
 
-        private IntPtr _loggedUnowned;
-        private bool _loggedNone;
+        /// <summary>
+        /// The dialogue among the visible, enabled windows of process
+        /// <paramref name="pid"/> other than <paramref name="main"/>: those owned
+        /// by the main window first, then those on its thread with no such owner
+        /// (ShowDialog() without an owner takes the thread's active window, and
+        /// with memoQ not in front there is none). Among them, in that order:
+        /// a WinForms form with a name (memoQ's dialogues all have one:
+        /// ProgressForm, PreTranslateAndStatisticsNewForm...); else a standard
+        /// Windows dialogue (a message box); else a WinForms window with a title
+        /// bar. Anything else (a popup, a tooltip: live, 21 December 2026, a
+        /// nameless WinForms window owned by the main window was taken for the
+        /// dialogue and hid memoQ's Progress window) is passed over, and logged
+        /// once with what it is.
+        /// </summary>
+        internal static IntPtr ChooseModal(IntPtr main, int pid, Dictionary<IntPtr, string> names, HashSet<IntPtr> skipped)
+        {
+            var mainThread = GetWindowThreadProcessId(main, out _);
+            var owned = new List<IntPtr>();
+            var unowned = new List<IntPtr>();
+            EnumWindows((h, _) =>
+            {
+                if (h == main || !IsWindowVisible(h) || !IsWindowEnabled(h)) return true;
+                var thread = GetWindowThreadProcessId(h, out var p);
+                if (p != pid) return true;
+                if (OwnedBy(h, main)) owned.Add(h);
+                else if (thread == mainThread) unowned.Add(h);
+                return true;
+            }, IntPtr.Zero);
+            owned.AddRange(unowned);
 
-        /// <summary>A WinForms window with a title bar: a form, not a tooltip or a drop-down.</summary>
-        private static bool IsFormDialogue(IntPtr h) =>
-            ClassName(h).StartsWith("WindowsForms10.Window", StringComparison.OrdinalIgnoreCase)
-            && (GetWindowLong(h, GWL_STYLE) & WS_CAPTION) == WS_CAPTION;
+            IntPtr box = IntPtr.Zero, titled = IntPtr.Zero;
+            foreach (var h in owned)
+            {
+                var cls = ClassName(h);
+                if (cls == MessageBoxClass) { if (box == IntPtr.Zero) box = h; continue; }
+                if (!cls.StartsWith("WindowsForms10.Window", StringComparison.OrdinalIgnoreCase)) { Skip(h, main, skipped, "not a form"); continue; }
+                if (!names.TryGetValue(h, out var name))
+                {
+                    name = ControlName(h);
+                    if (name != null) names[h] = name; // no answer: asked again next time
+                }
+                if (!string.IsNullOrEmpty(name))
+                {
+                    if (!OwnedBy(h, main) && skipped.Add(h)) SendLog.Write("a dialogue not owned by memoQ's main window: " + Describe(h, main));
+                    return h;
+                }
+                if (titled == IntPtr.Zero && (GetWindowLong(h, GWL_STYLE) & WS_CAPTION) == WS_CAPTION) titled = h;
+                else Skip(h, main, skipped, "a window without a name or title bar");
+            }
+            return box != IntPtr.Zero ? box : titled;
+        }
 
-        private string Describe(IntPtr h)
+        private static void Skip(IntPtr h, IntPtr main, HashSet<IntPtr> skipped, string why)
+        {
+            if (skipped.Add(h)) SendLog.Write("passed over " + why + ": " + Describe(h, main));
+        }
+
+        /// <summary>Whether <paramref name="main"/> owns <paramref name="h"/>, directly or through another window.</summary>
+        private static bool OwnedBy(IntPtr h, IntPtr main)
+        {
+            for (var owner = GetWindow(h, GW_OWNER); owner != IntPtr.Zero; owner = GetWindow(owner, GW_OWNER))
+                if (owner == main) return true;
+            return false;
+        }
+
+        /// <summary>What a window is, for editor.log: handle, title, class, state, owner, thread, place and styles.</summary>
+        internal static string Describe(IntPtr h, IntPtr main)
         {
             var thread = GetWindowThreadProcessId(h, out _);
             var owner = GetWindow(h, GW_OWNER);
+            GetWindowRect(h, out var r);
             return h.ToInt64().ToString("X") + " " + WindowTitle(h) + " class " + ClassName(h)
+                   + (IsWindowVisible(h) ? ", visible" : ", hidden")
                    + (IsWindowEnabled(h) ? ", enabled" : ", disabled")
-                   + ", owner " + (owner == IntPtr.Zero ? "none" : owner == _main ? "main" : owner.ToInt64().ToString("X"))
-                   + (thread == GetWindowThreadProcessId(_main, out _) ? ", main thread" : ", thread " + thread);
+                   + ", owner " + (owner == IntPtr.Zero ? "none" : owner == main ? "main" : owner.ToInt64().ToString("X"))
+                   + (thread == GetWindowThreadProcessId(main, out _) ? ", main thread" : ", thread " + thread)
+                   + ", at " + r.Left + "," + r.Top + " size " + (r.Right - r.Left) + "x" + (r.Bottom - r.Top)
+                   + ", style " + GetWindowLong(h, GWL_STYLE).ToString("X8") + ", ex " + GetWindowLong(h, GWL_EXSTYLE).ToString("X8");
         }
+
 
         /// <summary>
         /// When memoQ's main window is disabled and no dialogue is found, every
@@ -160,7 +208,7 @@ namespace Supervertaler.PromptEditor.Send
             EnumWindows((h, _) =>
             {
                 GetWindowThreadProcessId(h, out var pid);
-                if (pid == _pid && h != _main && IsWindowVisible(h) && lines.Count < 20) lines.Add(Describe(h));
+                if (pid == _pid && h != _main && IsWindowVisible(h) && lines.Count < 20) lines.Add(Describe(h, _main));
                 return true;
             }, IntPtr.Zero);
             SendLog.Write("memoQ's main window is disabled and no dialogue was found; its visible windows: "
@@ -173,17 +221,9 @@ namespace Supervertaler.PromptEditor.Send
             return SendMessageTimeout(_main, WM_NULL, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 2000, out _) != IntPtr.Zero;
         }
 
-        /// <summary>Whether memoQ's main window owns <paramref name="h"/>, directly or through another dialogue.</summary>
-        private bool OwnedByMain(IntPtr h)
-        {
-            for (var owner = GetWindow(h, GW_OWNER); owner != IntPtr.Zero; owner = GetWindow(owner, GW_OWNER))
-                if (owner == _main) return true;
-            return false;
-        }
-
         public string ModalDialogue()
         {
-            if (!IsRunning() || IsWindowEnabled(_main)) { _loggedNone = false; return null; }
+            if (!IsRunning() || IsWindowEnabled(_main)) { _loggedNone = false; _names.Clear(); _skipped.Clear(); return null; }
             var h = ModalHandle();
             if (h == IntPtr.Zero) { LogVisibleWindows(); return ""; }
             _loggedNone = false;
@@ -191,9 +231,18 @@ namespace Supervertaler.PromptEditor.Send
 
             // A new window: whatever a pending press opened has appeared.
             EndPress("a new window is up (" + WindowTitle(h) + ")");
+            if (ClassName(h) == MessageBoxClass)
+            {
+                // A standard Windows dialogue (a message box): never one of the send's.
+                _knownWindow = h;
+                _knownId = MessageBoxClass;
+                SendLog.Write("memoQ shows a message box: " + Describe(h, _main));
+                return _knownId;
+            }
             // The form's own name, through Windows (milliseconds); UI Automation
             // (3 s a question in the third live run) only when that fails.
-            var id = ControlName(h);
+            string id;
+            if (!_names.TryGetValue(h, out id)) id = ControlName(h);
             SendLog.Write("name of " + WindowTitle(h) + " through Windows: " + (id ?? "no answer"));
             if (string.IsNullOrEmpty(id))
                 id = Call("automation id of " + WindowTitle(h), uia => Text(uia.ElementFromHandle(h), AutomationIdProperty));
@@ -1289,7 +1338,7 @@ namespace Supervertaler.PromptEditor.Send
 
         private const uint BM_CLICK = 0x00F5, BM_GETCHECK = 0x00F0, WM_GETTEXT = 0x000D, PBM_GETRANGE = 0x0407, PBM_GETPOS = 0x0408;
         private const uint OBJID_CLIENT = 0xFFFFFFFC;
-        private const int GWL_STYLE = -16;
+        private const int GWL_STYLE = -16, GWL_EXSTYLE = -20;
         private const int WS_CAPTION = 0x00C00000;
         private const uint WM_NULL = 0x0000;
         private const int BS_CHECKBOX = 2, BS_AUTOCHECKBOX = 3, BS_RADIOBUTTON = 4, BS_AUTORADIOBUTTON = 9, BS_OWNERDRAW = 0xB;
