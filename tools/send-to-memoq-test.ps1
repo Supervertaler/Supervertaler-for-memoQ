@@ -65,6 +65,14 @@ public class FakeMemoQ : IMemoQWindows
     public bool UseMT = true;
     public bool? Fragments = false;
     public string TmCount = "TMs: 0, LiveDocs corpora: 0";
+    // memoQ's saved Pre-translate choice for the project: what Pre-translate
+    // opens with, saved again only by its OK (read with REA, 21 December 2026).
+    public string SavedTmCount = "TMs: 0, LiveDocs corpora: 0";
+    public int SelectorOpensAfterMs = 400;     // -1: never
+    public int DeselectLinks = 2;              // TMs and corpora
+    public int DeselectWorksTimes = 99;        // then "Deselect all" is not found
+    public bool DeselectIgnored;               // OK, but the count stays
+    bool deselectPressed;
     public string FailSelect;
     public string UserClosesOn;
     public string CloseMemoQOn;
@@ -90,7 +98,11 @@ public class FakeMemoQ : IMemoQWindows
 
     void Update()
     {
-        if (pending != null && Now >= pendingAt) { Modal = pending; pending = null; }
+        if (pending != null && Now >= pendingAt)
+        {
+            Modal = pending; pending = null;
+            if (Modal == "PreTranslateAndStatisticsNewForm") { TmCount = SavedTmCount; Selected.Clear(); }
+        }
         if (Modal == "ProgressForm" && progressEndsAt >= 0 && Now >= progressEndsAt && !progressSticks)
         {
             Modal = afterProgress; progressEndsAt = -1;
@@ -138,6 +150,7 @@ public class FakeMemoQ : IMemoQWindows
         if (Modal == "ChangeSegmentStatusForm") return "Change segment status";
         if (Modal == "PreTranslateAndStatisticsNewForm") return "Pre-translate and statistics";
         if (Modal == "ProgressForm") return "Progress";
+        if (Modal == "PreTranslateTMAndCorporaSelectorForm") return "Select TMs and LiveDocs corpora for pre-translation";
         return "Title of " + Modal;
     }
 
@@ -204,11 +217,41 @@ public class FakeMemoQ : IMemoQWindows
         if (Modal != dialogue) return false;
         if (dialogue == "ChangeSegmentStatusForm" && control == "bOK") StartProgress(3000, StatusWarnings, null);
         else if (dialogue == "PreTranslateAndStatisticsNewForm" && control == "btnOk")
+        {
+            SavedTmCount = TmCount; // memoQ saves the project's choice on OK
             StartProgress(PreNeverEnds ? -1 : PreRunsMs, Warnings, ForeignAfterPre);
+        }
+        else if (dialogue == "PreTranslateAndStatisticsNewForm" && control == "llSelectTMsAndCorpora")
+        {
+            if (SelectorOpensAfterMs >= 0) { pending = "PreTranslateTMAndCorporaSelectorForm"; pendingAt = Now + SelectorOpensAfterMs; }
+        }
         else if (dialogue == "ProgressForm" && control == "bClose") { Modal = null; progressEndsAt = -1; }
         else if (control == "bCancel") Modal = null;
         if ("ok:" + dialogue + "/" + control == CloseMemoQOn) { Running = false; Modal = null; } // the press went through, then memoQ went
         return true;
+    }
+
+    public int PressNamed(string dialogue, string name)
+    {
+        Event("named:" + name);
+        if (!Running) return 0;
+        Update();
+        if (Modal != dialogue) return 0;
+        if (name == "Deselect all")
+        {
+            if (DeselectWorksTimes <= 0) return 0;
+            DeselectWorksTimes--;
+            deselectPressed = true;
+            return DeselectLinks;
+        }
+        if (name == "OK")
+        {
+            Modal = "PreTranslateAndStatisticsNewForm";
+            if (deselectPressed && !DeselectIgnored) TmCount = "TMs: 0, LiveDocs corpora: 0";
+            deselectPressed = false;
+            return 1;
+        }
+        return 0;
     }
 
     public double[] ReadProgress(string dialogue, string control)
@@ -329,6 +372,84 @@ public class OffScreenDialogue : Form
 '@
 Add-Type -ReferencedAssemblies @($RefCopy, 'System.Windows.Forms', 'System.Drawing') -TypeDefinition ($fakeCs + "`n" + ($dialogueCs -replace '(?m)^using [^;]+;\s*$', ''))
 
+# memoQ's TM selector, as REA read it (MemoQ.Project 12.7): a WinForms form
+# whose whole content is one ElementHost with a WPF control, where "Deselect
+# all" is a Hyperlink (memoQ's LinkLabelEx) and OK a WPF Button with "_OK";
+# and Pre-translate's "Select TMs and LiveDocs corpora..." is a WinForms
+# LinkLabel. Off screen and never activated, like the window above.
+$wpfRefs = @('System.Windows.Forms', 'System.Drawing', 'System.Xaml') + @('WindowsFormsIntegration', 'PresentationFramework', 'PresentationCore', 'WindowsBase' |
+    ForEach-Object { [Reflection.Assembly]::LoadWithPartialName($_).Location })
+Add-Type -ReferencedAssemblies $wpfRefs -TypeDefinition @'
+using System;
+using System.Threading;
+using System.Windows.Forms;
+using System.Windows.Forms.Integration;
+
+public class OffScreenSelector : Form
+{
+    public int TmDeselects, CorporaDeselects, OkClicks, LinkClicks;
+    public IntPtr Hwnd;
+
+    protected override bool ShowWithoutActivation { get { return true; } }
+    protected override CreateParams CreateParams
+    {
+        get { CreateParams p = base.CreateParams; p.ExStyle |= 0x08000000 | 0x00000080; return p; }
+    }
+
+    public OffScreenSelector()
+    {
+        Name = "PreTranslateTMAndCorporaSelectorForm";
+        Text = "Select TMs and LiveDocs corpora for pre-translation";
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+        Location = new System.Drawing.Point(-32000, -32000);
+        Size = new System.Drawing.Size(500, 300);
+
+        var link = new LinkLabel { Name = "llSelectTMsAndCorpora", Text = "Select TMs and LiveDocs corpora...", Left = 5, Top = 5, Width = 300 };
+        link.LinkClicked += delegate { LinkClicks++; };
+        Controls.Add(link);
+
+        var panel = new System.Windows.Controls.StackPanel();
+        panel.Children.Add(LinkText("Select all", delegate { }));
+        panel.Children.Add(LinkText("Deselect all", delegate { TmDeselects++; }));
+        panel.Children.Add(LinkText("Select all", delegate { }));
+        panel.Children.Add(LinkText("Deselect all", delegate { CorporaDeselects++; }));
+        var ok = new System.Windows.Controls.Button { Content = "_OK" };
+        ok.Click += delegate { OkClicks++; };
+        panel.Children.Add(ok);
+        Controls.Add(new ElementHost { Name = "elementHost", Left = 5, Top = 40, Width = 400, Height = 200, Child = panel });
+    }
+
+    static System.Windows.Controls.TextBlock LinkText(string text, System.Windows.RoutedEventHandler click)
+    {
+        var h = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run(text));
+        h.Click += click;
+        var t = new System.Windows.Controls.TextBlock();
+        t.Inlines.Add(h);
+        return t;
+    }
+
+    public static OffScreenSelector ShowOnOwnThread()
+    {
+        OffScreenSelector form = null;
+        var ready = new ManualResetEventSlim(false);
+        var thread = new Thread(delegate ()
+        {
+            form = new OffScreenSelector();
+            form.Shown += delegate { form.Hwnd = form.Handle; ready.Set(); };
+            Application.Run(form);
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.IsBackground = true;
+        thread.Start();
+        ready.Wait(15000);
+        return form;
+    }
+
+    public void CloseFromAnyThread() { BeginInvoke(new Action(Close)); }
+}
+'@
+
 $S = [Reflection.BindingFlags]'Static,NonPublic,Public'
 $I = [Reflection.BindingFlags]'Instance,NonPublic,Public'
 $checksT = $editor.GetType('Supervertaler.PromptEditor.Send.SendChecks', $true)
@@ -414,15 +535,17 @@ function Ended($r, $what) { Check ($r.Ends -eq $r.Begins -and ($r.Begins -eq 0 -
 $r = Send $null
 Check ($r.Outcome -eq 'Done') "happy path: Done ($($r.Message))"
 $ops = @($r.Log | Where-Object { $_ -like 'ok:*' -or $_ -like 'select:*' -or $_ -like 'press:*' })
-$expected = @('press:rpgPreparationSegmentStatus', 'select:rbActiveDoc', 'select:rbAllRows', 'select:rbNewNotStarted',
+$expected = @('press:rpgPreparationTranslations', 'select:rbActiveDoc', 'ok:PreTranslateAndStatisticsNewForm/bCancel',
+    'press:rpgPreparationSegmentStatus', 'select:rbActiveDoc', 'select:rbAllRows', 'select:rbNewNotStarted',
     'ok:ChangeSegmentStatusForm/bOK', 'press:rpgPreparationTranslations', 'select:rbActiveDoc',
     'ok:PreTranslateAndStatisticsNewForm/btnOk')
-Check (($ops -join ',') -eq ($expected -join ',')) 'happy path: reset first, then Pre-translate, each OK pressed only after its options'
+Check (($ops -join ',') -eq ($expected -join ',')) "happy path: Pre-translate checked and cancelled first, then the reset, then Pre-translate checked again and confirmed ($($ops -join ','))"
+Check ($r.Message -notlike '*no TMs*') 'happy path: nothing deselected, so nothing said about TMs'
 $iBegin = [array]::IndexOf($r.Log, 'tab:rpPreparation')
 Check ($r.Begins -eq 1 -and $r.Ends -eq 1) 'happy path: send window opened once and closed once'
 Check ($r.Fake.Tab -eq 'rpPreparation' -and (@($r.Log | Where-Object { $_ -like 'tab:*' -and $_ -ne 'tab:rpPreparation' }).Count -eq 0)) 'happy path: the ribbon stays on Preparation (no tab read or restored: 6 to 8 s live)'
 $says = @($r.Log | Where-Object { $_ -like 'say:Step *' })
-Check (($says -join '|') -eq 'say:Step 1 of 4: opening Change segment status...|say:Step 2 of 4: resetting every row to Not started...|say:Step 3 of 4: opening Pre-translate...|say:Step 4 of 4: memoQ is pre-translating...') "happy path: the notice shows each of the four steps in turn ($($says -join ' | '))"
+Check (($says -join '|') -eq "say:Step 1 of 5: checking memoQ's Pre-translate settings...|say:Step 2 of 5: opening Change segment status...|say:Step 3 of 5: resetting every row to Not started...|say:Step 4 of 5: opening Pre-translate...|say:Step 5 of 5: memoQ is pre-translating...") "happy path: the notice shows each of the five steps in turn ($($says -join ' | '))"
 Check ($r.Reset -and (NoDash $r.Message)) 'happy path: reports the reset; no em dash in the message'
 Check ((@($r.Log | Where-Object { $_ -like 'log:*' }).Count -ge 8) -and ($r.Log -contains 'log:OK pressed in Pre-translate') -and (@($r.Log | Where-Object { $_ -like 'log:finished: Done*' }).Count -eq 1)) 'happy path: every step is logged, ending with the outcome'
 Check ($r.Fake.Now -lt 60000) "happy path: took $([int]($r.Fake.Now/1000)) s of memoQ's time with a 7 s Pre-translate dialogue"
@@ -458,10 +581,10 @@ Check ($r.Message -like '*Nothing was changed*' -and -not $r.Reset) 'dialogue ne
 Ended $r 'dialogue never appears'
 
 $r = Send { param($f) $f.IgnorePresses = 1 }
-Check ($r.Outcome -eq 'Done' -and (Count $r.Log 'press:rpgPreparationSegmentStatus') -eq 2) 'a first press that comes to nothing: pressed again, then Done'
+Check ($r.Outcome -eq 'Done' -and (Count $r.Log 'press:rpgPreparationTranslations') -eq 3) 'a first press that comes to nothing: pressed again, then Done'
 
 $r = Send { param($f) $f.PreOpensAfterMs = 12000 }
-Check ($r.Outcome -eq 'Done' -and (Count $r.Log 'press:rpgPreparationTranslations') -eq 1) 'a 12 s Pre-translate dialogue: waited for, never pressed twice'
+Check ($r.Outcome -eq 'Done' -and (Count $r.Log 'press:rpgPreparationTranslations') -eq 2) 'a 12 s Pre-translate dialogue: waited for, pressed once for each of its two openings'
 
 $r = Send { param($f) $f.Unanswered = 'ChangeSegmentStatusForm' }
 Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*did not answer*' -and $r.Message -like '*"Change segment status"*' -and $r.Message -notlike '*another window*') 'memoQ does not answer which window it shows (first live run): says so, not "another window"'
@@ -474,8 +597,8 @@ Check ($r.Fake.Modal -eq 'SomeOtherForm' -and (Count $r.Log 'ok:SomeOtherForm/bO
 Ended $r 'wrong dialogue'
 
 $r = Send { param($f) $f.PreOpensAs = 'SomeOtherForm' }
-Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*already reset*') 'wrong dialogue after the reset: stopped, and says the statuses were reset'
-Ended $r 'wrong dialogue after the reset'
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*Nothing was changed*' -and -not $r.Reset -and (Count $r.Log 'ok:ChangeSegmentStatusForm/bOK') -eq 0) 'another window instead of Pre-translate: stopped before any reset, nothing changed'
+Ended $r 'another window instead of Pre-translate'
 
 $r = Send { param($f) $f.CloseMemoQOn = 'ok:ChangeSegmentStatusForm/bOK' }
 Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*memoQ closed*' -and $r.Reset) 'memoQ closed mid-send: stopped, statuses reported reset'
@@ -497,22 +620,44 @@ $r = Send { param($f) $f.UserClosesOn = 'rbActiveDoc'; $f.Selected.Add('x') | Ou
 Check ($r.Outcome -eq 'Cancelled') 'translator cancels at the first option: Cancelled'
 
 $cts = New-Object Threading.CancellationTokenSource
-$r = Send { param($f) $f.Cancel = $cts; $f.CancelEvent = 'press:rpgPreparationTranslations' } $cts
+$r = Send { param($f) $f.Cancel = $cts; $f.CancelEvent = 'ok:ChangeSegmentStatusForm/bOK' } $cts
 Check ($r.Outcome -eq 'Cancelled' -and $r.Message -like '*already reset*') 'window closed during the send: Cancelled, says the statuses were reset'
 Check ((Count $r.Log 'ok:PreTranslateAndStatisticsNewForm/btnOk') -eq 0) 'window closed during the send: Pre-translate never confirmed'
 Ended $r 'window closed during the send'
 
-$r = Send { param($f) $f.TmCount = 'TMs: 2, LiveDocs corpora: 0' }
-Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*TMs or LiveDocs*' -and $r.Message -like '*left open*') 'a TM selected in Pre-translate: stopped'
-Check ($r.Fake.Modal -eq 'PreTranslateAndStatisticsNewForm' -and (Count $r.Log 'ok:PreTranslateAndStatisticsNewForm/btnOk') -eq 0) 'a TM selected: dialogue left open, OK not pressed'
-Ended $r 'a TM selected'
+# A real job (21 December 2026): 12 TMs selected in Pre-translate.
+$r = Send { param($f) $f.SavedTmCount = 'TMs: 12, LiveDocs corpora: 3' }
+Check ($r.Outcome -eq 'Done') "12 TMs and 3 corpora selected: deselected, then Done ($($r.Message))"
+$ops = @($r.Log | Where-Object { $_ -like 'ok:*' -or $_ -like 'named:*' })
+Check (($ops -join ',') -eq 'ok:PreTranslateAndStatisticsNewForm/llSelectTMsAndCorpora,named:Deselect all,named:OK,ok:PreTranslateAndStatisticsNewForm/bCancel,ok:ChangeSegmentStatusForm/bOK,ok:PreTranslateAndStatisticsNewForm/llSelectTMsAndCorpora,named:Deselect all,named:OK,ok:PreTranslateAndStatisticsNewForm/btnOk') "deselected before the reset, and again just before OK (Cancel kept nothing) ($($ops -join ','))"
+Check ((Count $r.Log 'named:Deselect all') -eq 2) 'one "Deselect all" press per opening, however many TMs (it presses both links at once)'
+Check ($r.Message -like "*Pre-translate now has no TMs or LiveDocs corpora selected for this project*" -and (NoDash $r.Message)) 'and the message says memoQ now remembers no TMs for the project'
+Check ($r.Fake.SavedTmCount -eq 'TMs: 0, LiveDocs corpora: 0') '(the fake memoQ saved the choice on OK, as memoQ does)'
+Ended $r 'TMs deselected'
+
+$r = Send { param($f) $f.SavedTmCount = 'TMs: 12, LiveDocs corpora: 0'; $f.DeselectLinks = 0 }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*Deselect all*' -and $r.Message -like '*Nothing was changed*' -and -not $r.Reset) 'Deselect all not found: stopped before any reset, nothing changed'
+Check ((Count $r.Log 'ok:ChangeSegmentStatusForm/bOK') -eq 0 -and $r.Fake.Modal -eq 'PreTranslateTMAndCorporaSelectorForm') 'and the TM selection is left open, no status touched'
+Ended $r 'Deselect all not found'
+
+$r = Send { param($f) $f.SavedTmCount = 'TMs: 12, LiveDocs corpora: 0'; $f.SelectorOpensAfterMs = -1 }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*did not open*' -and $r.Message -like '*Nothing was changed*' -and (Count $r.Log 'ok:ChangeSegmentStatusForm/bOK') -eq 0) 'the TM selection never opens: stopped before any reset'
+Check ($r.Fake.Modal -eq 'PreTranslateAndStatisticsNewForm') 'and Pre-translate is left open'
+
+$r = Send { param($f) $f.SavedTmCount = 'TMs: 12, LiveDocs corpora: 0'; $f.DeselectIgnored = $true }
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*still shows*TMs: 12*' -and $r.Message -like '*Nothing was changed*' -and (Count $r.Log 'ok:ChangeSegmentStatusForm/bOK') -eq 0) 'TMs still selected after deselecting: stopped before any reset, says what memoQ shows'
+Check ($r.Fake.Modal -eq 'PreTranslateAndStatisticsNewForm' -and (Count $r.Log 'ok:PreTranslateAndStatisticsNewForm/btnOk') -eq 0) 'and Pre-translate is left open, OK not pressed'
+
+$r = Send { param($f) $f.SavedTmCount = 'TMs: 12, LiveDocs corpora: 0'; $f.DeselectWorksTimes = 1 }
+Check ($r.Outcome -eq 'Stopped' -and $r.Reset -and $r.Message -like '*already reset to Not started*' -and $r.Message -like '*keeps its text*' -and $r.Message -like '*nothing was pre-translated*') 'second deselect fails after the reset: stopped, and says exactly what state the rows are in'
+Check ((Count $r.Log 'ok:PreTranslateAndStatisticsNewForm/btnOk') -eq 0 -and $r.Fake.SavedTmCount -eq 'TMs: 12, LiveDocs corpora: 0') 'and Pre-translate was never confirmed, so the project keeps its TMs'
 
 $r = Send { param($f) $f.Fragments = $null }
-Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*fragment*') 'fragment assembly unreadable: stopped'
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*fragment*' -and $r.Message -like '*Nothing was changed*' -and (Count $r.Log 'ok:ChangeSegmentStatusForm/bOK') -eq 0) 'fragment assembly unreadable: stopped before any reset'
 $r = Send { param($f) $f.Fragments = $true }
-Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*fragment*') 'fragment assembly ticked: stopped'
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*fragment*' -and -not $r.Reset) 'fragment assembly ticked: stopped before any reset'
 $r = Send { param($f) $f.UseMT = $false }
-Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*machine translation*') 'MT unticked in Pre-translate: stopped'
+Check ($r.Outcome -eq 'Stopped' -and $r.Message -like '*machine translation*' -and -not $r.Reset -and $r.Fake.Modal -eq 'PreTranslateAndStatisticsNewForm') "MT unticked in Pre-translate: stopped before any reset, Pre-translate left open'
 
 $r = Send { param($f) $f.FailSelect = 'rbNewNotStarted' }
 Check ($r.Outcome -eq 'Stopped' -and (Count $r.Log 'ok:ChangeSegmentStatusForm/bOK') -eq 0 -and $r.Fake.Modal -eq 'ChangeSegmentStatusForm') 'new status not settable: stopped, OK not pressed, dialogue left open'
@@ -608,6 +753,28 @@ try {
 }
 finally {
     $form.CloseFromAnyThread()
+}
+
+$sel = [OffScreenSelector]::ShowOnOwnThread()
+try {
+    $h = $sel.Hwnd
+    function Call($name, $a) { return $uiaT.GetMethod($name, $S).Invoke($null, $a) }
+    function WaitFor($cond) { $d = [DateTime]::Now.AddSeconds(5); while (-not (& $cond) -and [DateTime]::Now -lt $d) { Start-Sleep -Milliseconds 50 } }
+    Check ((Call 'ControlName' @($h)) -eq 'PreTranslateTMAndCorporaSelectorForm') 'the TM selection is named through Windows'
+    Check ((Call 'PressNamedIn' @($h, 'Deselect all')) -eq 2) 'both WPF "Deselect all" links are found and pressed'
+    WaitFor { $sel.TmDeselects -ge 1 -and $sel.CorporaDeselects -ge 1 }
+    Check ($sel.TmDeselects -eq 1 -and $sel.CorporaDeselects -eq 1) "each exactly once: TMs and corpora (TMs $($sel.TmDeselects), corpora $($sel.CorporaDeselects))"
+    Check ((Call 'PressNamedIn' @($h, 'OK')) -eq 1) 'the WPF "_OK" button is found by its name OK and pressed'
+    WaitFor { $sel.OkClicks -ge 1 }
+    Check ($sel.OkClicks -eq 1) 'and saw exactly one click'
+    Check ((Call 'PressNamedIn' @($h, 'Nothing like this')) -eq 0) 'a name that is not there presses nothing'
+    Check (Call 'PressIn' @($h, 'llSelectTMsAndCorpora')) "a WinForms LinkLabel (Pre-translate's TM link) is pressed through the helper"
+    WaitFor { $sel.LinkClicks -ge 1 }
+    Check ($sel.LinkClicks -eq 1) "and its link saw exactly one click ($($sel.LinkClicks))"
+    Check ($sel.Location.X -le -30000) 'the selector test window stayed off screen'
+}
+finally {
+    $sel.CloseFromAnyThread()
 }
 
 # ---- 4. a press that stays pending, in another process --------------------

@@ -67,8 +67,12 @@ namespace Supervertaler.PromptEditor
 
                 var go = MessageBox.Show(this,
                     staged + (staged == 1 ? " translation is" : " translations are") + " staged.\n\n"
-                    + "Supervertaler will now reset the status of EVERY row in the document open in memoQ to "
-                    + "Not started, then run memoQ's Pre-translate, pressing OK in both dialogues itself.\n\n"
+                    + "Supervertaler will first check memoQ's Pre-translate settings, then reset the status of "
+                    + "EVERY row in the document open in memoQ to Not started, then run memoQ's Pre-translate, "
+                    + "pressing OK in both dialogues itself. If Pre-translate cannot be set up as needed, it stops "
+                    + "before any status is changed.\n\n"
+                    + "• If any TMs or LiveDocs corpora are selected in Pre-translate, they are deselected, and "
+                    + "memoQ keeps that for this project: select them again in Pre-translate when you need them.\n"
                     + "• Rows keep their text, but confirmed rows will need confirming again.\n"
                     + "• Rows with a staged translation get it; every other row is left as it is.\n"
                     + "• memoQ comes to the front. Please do not click in memoQ while the notice in the corner of the screen is shown.\n\n"

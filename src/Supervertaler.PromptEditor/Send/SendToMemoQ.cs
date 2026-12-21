@@ -55,6 +55,14 @@ namespace Supervertaler.PromptEditor.Send
 
         /// <summary>A progress bar's value and maximum, or null.</summary>
         double[] ReadProgress(string dialogue, string control);
+
+        /// <summary>
+        /// Presses every control in the dialogue whose UI Automation name is
+        /// <paramref name="name"/>, in the order memoQ lays them out, and returns
+        /// how many were pressed. For memoQ's WPF dialogues, whose links and
+        /// buttons have no automation ID (the TM selector: "Deselect all", "OK").
+        /// </summary>
+        int PressNamed(string dialogue, string name);
     }
 
     /// <summary>
@@ -65,6 +73,16 @@ namespace Supervertaler.PromptEditor.Send
     /// dialogues itself, but only after setting and reading back what it needs
     /// in each; anything unexpected stops the send and leaves memoQ's dialogue
     /// open for the translator, with a message saying why.
+    ///
+    /// <para>No row's status changes before Pre-translate is known to be
+    /// acceptable (decided 21 December 2026, after a real job with 12 TMs
+    /// selected). So Pre-translate is opened first, checked and put right
+    /// (TMs and LiveDocs corpora deselected), and cancelled; only then are the
+    /// statuses reset and Pre-translate opened again, put right again and
+    /// confirmed. memoQ saves Pre-translate's TM choice for the project only on
+    /// its OK (PreTranslateAndStatisticsController.ExecutePreTranslationAndStatistics,
+    /// read with REA), so the cancelled first pass changes nothing, and the
+    /// second pass has to deselect them again.</para>
     ///
     /// <para>The send is announced to the plugin before the reset and ended in
     /// a finally (step 1, SendInProgress), so rows with nothing staged give no
@@ -82,6 +100,7 @@ namespace Supervertaler.PromptEditor.Send
         internal const string TranslateGroup = "rpgPreparationTranslations";
         internal const string StatusDialogue = "ChangeSegmentStatusForm";
         internal const string PreTranslateDialogue = "PreTranslateAndStatisticsNewForm";
+        internal const string ResourceDialogue = "PreTranslateTMAndCorporaSelectorForm";
         internal const string ProgressWindow = "ProgressForm";
 
         /// <summary>A big document's dialogue took 6 to 8 s to appear (834 rows); then one more press.</summary>
@@ -116,6 +135,7 @@ namespace Supervertaler.PromptEditor.Send
         private CancellationToken _cancel;
         private bool _reset;
         private bool _preTranslating;
+        private bool _resourcesDeselected;
 
         /// <param name="beginSend">Opens the plugin's send window and returns its token (POST /v1/send/begin).</param>
         /// <param name="endSend">Closes it (POST /v1/send/end); called in a finally.</param>
@@ -140,6 +160,7 @@ namespace Supervertaler.PromptEditor.Send
             _cancel = cancel;
             _reset = false;
             _preTranslating = false;
+            _resourcesDeselected = false;
             try
             {
                 return RunSteps();
@@ -189,20 +210,26 @@ namespace Supervertaler.PromptEditor.Send
                 token = _beginSend();
                 _log("plugin's send window opened");
 
+                CheckPreTranslateFirst();
+
                 var details = ResetStatuses();
                 if (details != null)
                     Stop("memoQ reported a problem while changing the statuses, so nothing was pre-translated: " + details);
 
                 PreTranslate();
-                _say("Step 4 of 4: memoQ is pre-translating...");
+                _say("Step 5 of 5: memoQ is pre-translating...");
                 details = WaitForMemoQ(PreTranslateDialogue, PreTranslateWait,
                     "memoQ's Pre-translate did not finish within " + (int)PreTranslateWait.TotalMinutes
                     + " minutes. It may still be running; check memoQ.");
 
+                var remembered = _resourcesDeselected
+                    ? " memoQ's Pre-translate now has no TMs or LiveDocs corpora selected for this project; select them "
+                      + "again in Pre-translate when you need them."
+                    : "";
                 return details == null
-                    ? Finish(Outcome.Done, "Sent to memoQ. Pre-translate finished, and the staged translations are in the document.")
+                    ? Finish(Outcome.Done, "Sent to memoQ. Pre-translate finished, and the staged translations are in the document." + remembered)
                     : Finish(Outcome.DoneWithWarnings, "Sent to memoQ, but memoQ reported warnings (shown below). "
-                                                       + "Check the rows it names.", details);
+                                                       + "Check the rows it names." + remembered, details);
             }
             finally
             {
@@ -218,7 +245,7 @@ namespace Supervertaler.PromptEditor.Send
 
         private string ResetStatuses()
         {
-            _say("Step 1 of 4: opening Change segment status...");
+            _say("Step 2 of 5: opening Change segment status...");
             Open(StatusGroup, StatusButton, StatusDialogue, "Change segment status");
 
             Require(_ui.SelectOption(StatusDialogue, "rbActiveDoc"), StatusDialogue,
@@ -232,19 +259,60 @@ namespace Supervertaler.PromptEditor.Send
                 "Supervertaler could not press OK in Change segment status.");
             _reset = true;
             _log("OK pressed in Change segment status: statuses are being reset");
-            _say("Step 2 of 4: resetting every row to Not started...");
+            _say("Step 3 of 5: resetting every row to Not started...");
 
             return WaitForMemoQ(StatusDialogue, StepWait,
                 "memoQ did not finish changing the statuses. Nothing was pre-translated.");
         }
 
-        // ---- step 2: Pre-translate the active document ----------------------
+        // ---- step 1: Pre-translate checked and put right, then cancelled -----
+
+        /// <summary>
+        /// Opens Pre-translate, checks it and puts right what can be (scope,
+        /// TMs and corpora), and cancels it, before any status changes. A
+        /// Pre-translate that cannot be made acceptable stops the send here,
+        /// with nothing changed.
+        /// </summary>
+        private void CheckPreTranslateFirst()
+        {
+            _say("Step 1 of 5: checking memoQ's Pre-translate settings...");
+            Open(TranslateGroup, null, PreTranslateDialogue, "Pre-translate");
+            PreparePreTranslate();
+
+            // Its Cancel saves nothing (memoQ saves Pre-translate's choices on OK).
+            Require(_ui.Press(PreTranslateDialogue, "bCancel"), PreTranslateDialogue,
+                "Supervertaler could not press Cancel in Pre-translate after checking it.");
+            WaitUntil(() => _ui.ModalDialogue() == null, TimeSpan.FromSeconds(10),
+                "memoQ's Pre-translate did not close after Cancel. Close it yourself; nothing was changed in memoQ.");
+            _resourcesDeselected = false;
+            _log("Pre-translate is acceptable; cancelled it before changing any status");
+        }
+
+        // ---- step 4: Pre-translate the active document ----------------------
 
         private void PreTranslate()
         {
-            _say("Step 3 of 4: opening Pre-translate...");
+            _say("Step 4 of 5: opening Pre-translate...");
             Open(TranslateGroup, null, PreTranslateDialogue, "Pre-translate");
 
+            // Checked again just before OK: memoQ opens it with the project's
+            // saved choices, not those of the cancelled first look.
+            PreparePreTranslate();
+
+            Require(_ui.Press(PreTranslateDialogue, "btnOk"), PreTranslateDialogue,
+                "Supervertaler could not press OK in Pre-translate.");
+            _preTranslating = true;
+            _log("OK pressed in Pre-translate");
+        }
+
+        /// <summary>
+        /// Scope Active document, machine translation on, no fragment
+        /// assembling, and no TM or LiveDocs corpus (deselected when there are).
+        /// A few reads and presses, whatever the size of the document; the TM
+        /// selector is two presses however many TMs it lists.
+        /// </summary>
+        private void PreparePreTranslate()
+        {
             Require(_ui.SelectOption(PreTranslateDialogue, "rbActiveDoc"), PreTranslateDialogue,
                 "Supervertaler could not set the scope to Active document in Pre-translate.");
             Require(_ui.IsOn(PreTranslateDialogue, "cbUseMT") == true, PreTranslateDialogue,
@@ -253,15 +321,65 @@ namespace Supervertaler.PromptEditor.Send
             Require(_ui.IsOn(PreTranslateDialogue, "cbFragmentSearch") == false, PreTranslateDialogue,
                 "In Pre-translate, \"Perform fragment assembling\" is ticked (or could not be read). It would fill "
                 + "rows with pieces of TM text.");
-            Require(SendChecks.NoTmsOrCorpora(_ui.ReadText(PreTranslateDialogue, "lbTMsAndCorporaCount")), PreTranslateDialogue,
-                "In Pre-translate, TMs or LiveDocs corpora are selected (or the count could not be read). A TM match "
-                + "would replace the text of every row. Click \"Select TMs and LiveDocs corpora...\", deselect them all, "
-                + "and press OK yourself, or Cancel.");
 
-            Require(_ui.Press(PreTranslateDialogue, "btnOk"), PreTranslateDialogue,
-                "Supervertaler could not press OK in Pre-translate.");
-            _preTranslating = true;
-            _log("OK pressed in Pre-translate");
+            var count = _ui.ReadText(PreTranslateDialogue, "lbTMsAndCorporaCount");
+            if (SendChecks.NoTmsOrCorpora(count)) return;
+            Require(count != null, PreTranslateDialogue,
+                "Supervertaler could not read how many TMs and LiveDocs corpora Pre-translate would use.");
+            _log("Pre-translate would use \"" + count + "\": deselecting them");
+            DeselectResources(count);
+        }
+
+        /// <summary>
+        /// memoQ's "Select TMs and LiveDocs corpora..." dialogue: Deselect all for
+        /// TMs and for corpora, OK, and the count read back as none.
+        /// </summary>
+        private void DeselectResources(string before)
+        {
+            const string what = "\"Select TMs and LiveDocs corpora\"";
+            Require(_ui.Press(PreTranslateDialogue, "llSelectTMsAndCorpora"), PreTranslateDialogue,
+                "Pre-translate would use TMs or LiveDocs corpora (" + before + "), and Supervertaler could not open "
+                + "\"Select TMs and LiveDocs corpora...\" to deselect them.");
+
+            var deadline = _nowMs() + (long)DialogueWait.TotalMilliseconds;
+            while (true)
+            {
+                Check();
+                if (!_ui.IsRunning()) Stop("memoQ closed during the send. " + Undone());
+                var now = _ui.ModalDialogue();
+                if (now == ResourceDialogue) break;
+                if (now != null && now != "" && now != PreTranslateDialogue) StopForeign(now, "instead of " + what);
+                if (_nowMs() > deadline)
+                    Stop("memoQ's " + what + " dialogue did not open, so the TMs and LiveDocs corpora could not be "
+                         + "deselected. Pre-translate is left open for you. " + Undone());
+                Sleep(250);
+            }
+            _log(what + " is open");
+
+            var pressed = _ui.PressNamed(ResourceDialogue, "Deselect all");
+            if (pressed < 1)
+                StopIn(ResourceDialogue, "Supervertaler could not find \"Deselect all\" in " + what + ".");
+            _log("Deselect all pressed " + pressed + " time(s)");
+
+            if (_ui.PressNamed(ResourceDialogue, "OK") != 1)
+                StopIn(ResourceDialogue, "Supervertaler could not press OK in " + what + ".");
+            WaitUntil(() => _ui.ModalDialogue() != ResourceDialogue, TimeSpan.FromSeconds(10),
+                "memoQ's " + what + " dialogue did not close after OK. It is left open for you. " + Undone());
+
+            var after = _ui.ReadText(PreTranslateDialogue, "lbTMsAndCorporaCount");
+            Require(SendChecks.NoTmsOrCorpora(after), PreTranslateDialogue,
+                "After deselecting them, Pre-translate still shows \"" + (after ?? "(unreadable)") + "\" for TMs and "
+                + "LiveDocs corpora. A TM match would replace the text of rows.");
+            _resourcesDeselected = true;
+            _log("TMs and LiveDocs corpora deselected: \"" + after + "\"");
+        }
+
+        /// <summary>Stops with a dialogue other than Pre-translate left open (it is the translator's now).</summary>
+        private void StopIn(string dialogue, string why)
+        {
+            _log("check failed in " + dialogue + ": " + why);
+            if (!_ui.IsRunning()) Stop("memoQ closed during the send. " + Undone());
+            Stop(why + " The dialogue is left open for you. " + Undone());
         }
 
         /// <summary>
@@ -418,7 +536,8 @@ namespace Supervertaler.PromptEditor.Send
 
         private string Undone() =>
             _preTranslating ? "Every row's status was reset to Not started and Pre-translate was started; check the document in memoQ."
-            : _reset ? "Every row's status was already reset to Not started; nothing was pre-translated."
+            : _reset ? "Every row's status was already reset to Not started; nothing was pre-translated. Every row in the "
+                       + "active document keeps its text, but has the status Not started, so confirmed rows need confirming again."
             : "Nothing was changed in memoQ.";
 
         private void WaitUntil(Func<bool> done, TimeSpan limit, string why)

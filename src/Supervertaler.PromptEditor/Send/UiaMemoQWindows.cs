@@ -220,6 +220,40 @@ namespace Supervertaler.PromptEditor.Send
             return h == IntPtr.Zero ? null : ReadProgressIn(h, control);
         }
 
+        public int PressNamed(string dialogue, string name)
+        {
+            EndPress("pressing " + name);
+            var h = Dialogue(dialogue);
+            return h == IntPtr.Zero ? 0 : PressNamedIn(h, name);
+        }
+
+        /// <summary>
+        /// Presses every element named <paramref name="name"/> in the window, in
+        /// tree order (memoQ's layout order). For WPF content (the TM selector is
+        /// one ElementHost): its links and buttons have no window and no
+        /// automation ID, and pressing them waits on nothing that opens a window.
+        /// A WPF button's press is queued by WPF itself; a link's runs at once.
+        /// </summary>
+        internal static int PressNamedIn(IntPtr window, string name)
+        {
+            return Call("press every \"" + name + "\"", uia =>
+            {
+                var found = uia.ElementFromHandle(window).FindAll(TreeScope.Descendants, uia.CreatePropertyCondition(NameProperty, name));
+                var pressed = 0;
+                for (var i = 0; found != null && i < found.get_Length(); i++)
+                {
+                    var e = found.GetElement(i);
+                    if (!IsTrue(e.GetCurrentPropertyValue(IsEnabledProperty))) continue;
+                    if (e.GetCurrentPattern(InvokePattern) is IUIAutomationInvokePattern invoke)
+                    {
+                        invoke.Invoke();
+                        pressed++;
+                    }
+                }
+                return pressed;
+            });
+        }
+
         /// <summary>The modal window, if it is <paramref name="dialogue"/>.</summary>
         private IntPtr Dialogue(string dialogue)
         {
@@ -466,10 +500,24 @@ namespace Supervertaler.PromptEditor.Send
                 }
 
                 var invoke = target?.GetCurrentPattern(InvokePattern) as IUIAutomationInvokePattern;
-                Console.Out.WriteLine(invoke != null ? "pressed" : "missing");
+                IUIAutomationLegacyIAccessiblePattern legacy = null;
+                if (invoke == null && target != null)
+                {
+                    // A WinForms LinkLabel (Pre-translate's "Select TMs and LiveDocs
+                    // corpora..."): its link is a child, pressed by its default action.
+                    var children = target.FindAll(TreeScope.Children, uia.CreateTrueCondition());
+                    for (var i = 0; children != null && i < children.get_Length() && invoke == null && legacy == null; i++)
+                    {
+                        var c = children.GetElement(i);
+                        invoke = c.GetCurrentPattern(InvokePattern) as IUIAutomationInvokePattern;
+                        if (invoke == null && IsLink(c)) legacy = c.GetCurrentPattern(LegacyPattern) as IUIAutomationLegacyIAccessiblePattern;
+                    }
+                }
+                Console.Out.WriteLine(invoke != null || legacy != null ? "pressed" : "missing");
                 Console.Out.Flush();
-                if (invoke == null) return 2;
-                invoke.Invoke();
+                if (invoke != null) invoke.Invoke();
+                else if (legacy != null) legacy.DoDefaultAction();
+                else return 2;
                 return 0;
             }
             catch (Exception ex)
@@ -710,6 +758,10 @@ namespace Supervertaler.PromptEditor.Send
             return result;
         }
 
+        /// <summary>An MSAA link (ROLE_SYSTEM_LINK), as WinForms reports a LinkLabel's link.</summary>
+        private static bool IsLink(IUIAutomationElement e) =>
+            e.GetCurrentPropertyValue(LegacyRoleProperty) is int role && role == 0x1E;
+
         private static bool? IsOn(IUIAutomationElement e)
         {
             var toggle = e.GetCurrentPropertyValue(ToggleStateProperty);
@@ -770,7 +822,7 @@ namespace Supervertaler.PromptEditor.Send
         private const int InvokePattern = 10000, SelectionItemPattern = 10010, TogglePattern = 10015, LegacyPattern = 10018;
         private const int NameProperty = 30005, IsEnabledProperty = 30010, AutomationIdProperty = 30011,
             ValueProperty = 30045, RangeValueProperty = 30047, RangeMaximumProperty = 30050,
-            IsSelectedProperty = 30079, ToggleStateProperty = 30086, LegacyStateProperty = 30096;
+            IsSelectedProperty = 30079, ToggleStateProperty = 30086, LegacyRoleProperty = 30095, LegacyStateProperty = 30096;
 
         internal enum TreeScope { Element = 1, Children = 2, Descendants = 4, Subtree = 7 }
 

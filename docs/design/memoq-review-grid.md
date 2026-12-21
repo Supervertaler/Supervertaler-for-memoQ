@@ -38,6 +38,32 @@ Consequences:
   (tested). No jumping, no selecting, no runs. Every send warns that it resets the
   status of every row in the document (Supervertaler cannot see statuses, so it
   cannot tell a reviewed document from a fresh one).
+- **No status changes before Pre-translate is known to be acceptable** (Michael,
+  21 December 2026, after a real job: 704 of 1,865 rows confirmed and 12 TMs
+  selected in Pre-translate, where the send would have reset every row and only then
+  stopped). The order is now: (1) open Pre-translate, set Active document, check MT
+  on and fragment assembly off, and when any TM or LiveDocs corpus is selected open
+  "Select TMs and LiveDocs corpora...", press both "Deselect all" links and OK, and
+  read the count back as 0/0; then Cancel; (2-3) reset the statuses; (4) open
+  Pre-translate again and do all of (1) again, since memoQ reopens it with the
+  project's saved choices; (5) OK. Anything that cannot be put right in (1) stops the
+  send with nothing changed.
+- **memoQ saves the TM choice for the project on Pre-translate's OK, and only
+  there** (read with REA in MemoQ.Project 12.7:
+  `PreTranslateAndStatisticsController.ExecutePreTranslationAndStatistics` sets
+  `ProjectPreferences.PreTransResourceFilter` and saves `Preferences-project.xml`;
+  the selector's own OK only changes the open dialogue, and Cancel saves nothing). So
+  after a send that deselected them, an ordinary Pre-translate of that project has no
+  TMs or corpora either, and the send's final message says so. Supervertaler does not
+  restore them: memoQ holds the preferences in memory and would overwrite a file
+  edit, and pressing Select all would choose more than the translator had.
+- **The TM selector is WPF** (`PreTranslateTMAndCorporaSelectorForm`, one
+  ElementHost): "Deselect all" is memoQ's `LinkLabelEx` (a Hyperlink in a TextBlock)
+  and OK a WPF Button "_OK", none with an automation ID. They are pressed by UI
+  Automation name, both "Deselect all" in one press, so it is the same two presses
+  for 1 TM or 12. Pre-translate's "Select TMs and LiveDocs corpora..." is a WinForms
+  LinkLabel (`llSelectTMsAndCorpora`), pressed through its link's default action;
+  Pre-translate's Cancel is `bCancel`.
 - **Ranges are kept for later**, for translators who also confirm in memoQ as they
   go or who work on documents others have reviewed. The mechanics are proven below.
 - **Edits made in memoQ must not be lost.** Before sending, any row whose memoQ
