@@ -530,6 +530,12 @@ try {
     Check ((Call 'IsOnIn' @($h, 'noSuchControl')) -eq $null) 'a missing control reads as unknown'
     Check ((Call 'SelectOptionIn' @($h, 'rbActiveDoc')) -and $form.RadioB.Checked -and -not $form.RadioA.Checked) 'selecting a radio button selects it, and reads it back'
     Check (-not (Call 'SelectOptionIn' @($h, 'noSuchControl'))) 'selecting a missing control fails'
+    Check (Call 'SelectOptionIn' @($h, 'cbUseMT')) 'an option already on is accepted'
+    $log3 = Get-Content (Join-Path $env:SV_TEST_DATA 'editor.log') -ErrorAction SilentlyContinue
+    Check (($log3 -like '*cbUseMT is already on: nothing to do*').Count -ge 1 -and ($log3 -like '*click cbUseMT*').Count -eq 0) '...and nothing is clicked for it (the normal case in memoQ: its defaults are already right)'
+    Check (($log3 -like '*press click rbActiveDoc: helper * said pressed*').Count -ge 1) 'an option that is off is clicked by the helper, not from this process'
+    Check (($log3 -like '*rbActiveDoc is window *').Count -ge 1) "controls are found by their own window's name, with no search of the dialogue"
+    Check (($log3 -like '*searching the dialogue*' | Where-Object { $_ -notlike '*noSuch*' }).Count -eq 0) 'no tree search was needed for any control that exists'
     Check ((Call 'ReadTextIn' @($h, 'lbTMsAndCorporaCount')) -eq 'TMs: 0, LiveDocs corpora: 0') 'a label is read'
     Check ((Call 'ReadTextIn' @($h, 'rtbMain')) -like '*Segment 12*') 'a rich text box is read'
     $pr = Call 'ReadProgressIn' @($h, 'progressBarAll')
