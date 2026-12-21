@@ -347,12 +347,14 @@ try {
     $mt.GetMethod('ShowGrid', $Inst).Invoke($main, @($true)) | Out-Null
     $f.Dispose()   # the window tests below feed it by hand
 
-    Apply (Snap 'Live' (Rows 6) 'd-3')
+    # Three rows: at 250% a row of two lines is 104 px and the grid 479 px
+    # (measured 21 December 2026, the laptop screen alone), so six did not fit.
+    Apply (Snap 'Live' (Rows 3) 'd-3')
     Paint; Paint
     Check 'rows that all fit: no scroll bar' (-not [bool]$gridT.GetProperty('ScrollBarShown', $Inst).GetValue($grid)) ("grid $($grid.Width) x $($grid.Height), drawn " + $gridT.GetField('_drawn', $Inst).GetValue($grid).Count + ", rows " + $grid.Rows.Count + ", top " + (Top) + ", visible " + $grid.Visible + ", view parent " + $view.Parent)
-    $old = Snap 'Live' (Rows 3 'old') $null 'doc-a' 1
+    $old = Snap 'Live' (Rows 2 'old') $null 'doc-a' 1
     Apply $old
-    Check 'an older answer arriving late is not painted' (@($grid.Rows).Count -eq 6)
+    Check 'an older answer arriving late is not painted' (@($grid.Rows).Count -eq 3)
 
     $many = Rows 5000
     Apply (Snap 'Live' $many 'd-3')

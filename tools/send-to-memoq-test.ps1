@@ -480,6 +480,50 @@ public class OffScreenSelector : Form
     }
 
     public void Retick() { BeginInvoke(new Action(delegate { Tm1.IsChecked = true; Tm2.IsChecked = true; Corpus1.IsChecked = true; })); }
+    public void MoveFromAnyThread(int x, int y) { Invoke(new Action(delegate { Location = new System.Drawing.Point(x, y); })); }
+
+    // Off-screen places for this window, one nearest each connected screen
+    // (Windows gives a window the scale of the screen nearest it), each with
+    // that screen's name. Never on any screen.
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+    [System.Runtime.InteropServices.DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint x, out uint y);
+
+    public static string[] PlacesNearEachScreen(int width, int height)
+    {
+        var screens = Screen.AllScreens;
+        var places = new System.Collections.Generic.List<string>();
+        foreach (var s in screens)
+        {
+            var b = s.Bounds;
+            int cx = b.X + b.Width / 2 - width / 2, cy = b.Y + b.Height / 2 - height / 2;
+            var tries = new[] {
+                new System.Drawing.Point(b.Left - width - 2000, cy), new System.Drawing.Point(b.Right + 2000, cy),
+                new System.Drawing.Point(cx, b.Top - height - 2000), new System.Drawing.Point(cx, b.Bottom + 2000) };
+            foreach (var at in tries)
+            {
+                var r = new System.Drawing.Rectangle(at, new System.Drawing.Size(width, height));
+                var onOne = false;
+                foreach (var o in screens) if (o.Bounds.IntersectsWith(r)) onOne = true;
+                if (onOne || Screen.FromRectangle(r).DeviceName != s.DeviceName) continue;
+                places.Add(at.X + "," + at.Y + "," + s.DeviceName.TrimStart('\\', '.') + (s.Primary ? ", the main screen" : ""));
+                break;
+            }
+        }
+        return places.ToArray();
+    }
+
+    /// <summary>The scale of the screen this window is nearest, as that screen has it.</summary>
+    public int Scale()
+    {
+        var before = SetThreadDpiAwarenessContext(new IntPtr(-4)); // per monitor: the screen's own scale
+        try
+        {
+            uint x, y;
+            return GetDpiForMonitor(MonitorFromWindow(Hwnd, 2), 0, out x, out y) == 0 ? (int)(x * 100 / 96) : 0;
+        }
+        finally { if (before != IntPtr.Zero) SetThreadDpiAwarenessContext(before); }
+    }
 
     static System.Windows.Controls.TextBlock LinkText(string text, System.Windows.RoutedEventHandler click)
     {
@@ -925,24 +969,47 @@ try {
     # while it is open, and memoQ then answers no UI Automation. So the link and
     # the ribbon get posted mouse messages, at the link's own rectangle (memoQ's
     # is right-aligned), converted to the window's own pixels.
-    Check (Call 'PressIn' @($h, 'llSelectTMsAndCorpora')) "a WinForms LinkLabel (Pre-translate's TM link) is clicked by posted mouse messages"
-    WaitFor { $sel.LinkClicks -ge 1 }
-    Check ($sel.LinkClicks -eq 1) "and its link saw exactly one click, although it is right-aligned ($($sel.LinkClicks))"
-    $log3 = Get-Content (Join-Path $env:SV_TEST_DATA 'editor.log') -ErrorAction SilentlyContinue
-    $at = @($log3 | Where-Object { $_ -like '*press click llSelectTMsAndCorpora: helper *: click at *' }) | Select-Object -Last 1
-    Check ($at -ne $null) "the helper logs where it clicked ($at)"
+    #
+    # Live, 21 December 2026: with a screen at 100% beside the main one at 125%
+    # (and the laptop at 250%), the link's rectangle and the label's came back
+    # in different coordinates, the click was computed outside the label and
+    # refused. So both clicks are tried with the window off screen nearest
+    # EACH connected screen, since a window takes the scale of the screen
+    # nearest it. With one screen connected, mixed scales cannot be tested here.
+    $places = @([OffScreenSelector]::PlacesNearEachScreen($sel.Width, $sel.Height))
+    Check ($places.Count -eq [Windows.Forms.Screen]::AllScreens.Count) "an off-screen place nearest each connected screen ($($places.Count) of $([Windows.Forms.Screen]::AllScreens.Count))"
+    if ($places.Count -lt 2) { Write-Host '      (one screen connected: a screen at another scale is not tested in this run)' }
+    $offScreen = $true
+    foreach ($place in $places) {
+        $x, $y, $screen = $place -split ',', 3
+        $sel.MoveFromAnyThread([int]$x, [int]$y)
+        $r = New-Object Drawing.Rectangle($sel.Location, $sel.Size)
+        foreach ($o in [Windows.Forms.Screen]::AllScreens) { if ($o.Bounds.IntersectsWith($r)) { $offScreen = $false } }
+        $sel.LinkClicks = 0; $sel.RibbonButton.Downs = 0; $sel.RibbonButton.Ups = 0; $sel.OtherButton.Downs = 0
+        $screen = "$(($screen -split ',')[0]) at $($sel.Scale())%$(if ($screen -like '*main screen*') { ', the main screen' })"
+        Write-Host "      window off screen nearest $screen"
 
-    Check (Call 'PressRibbonIn' @($h, 'rpgTest', 'Pre-translate')) 'a ribbon button is clicked by posted mouse messages, not Invoke'
-    WaitFor { $sel.RibbonButton.Ups -ge 1 }
-    $rb = $sel.RibbonButton
-    Check ($rb.Downs -eq 1 -and $rb.Ups -eq 1 -and $sel.OtherButton.Downs -eq 0) "exactly one down and up, on that button only (down $($rb.Downs), up $($rb.Ups), other $($sel.OtherButton.Downs))"
-    Check ([Math]::Abs($rb.X - $rb.Width / 2) -le 2 -and [Math]::Abs($rb.Y - $rb.Height / 2) -le 2) "at its middle in its own pixels, whatever this screen's scale ($($rb.X),$($rb.Y) in $($rb.Width)x$($rb.Height))"
+        Check (Call 'PressIn' @($h, 'llSelectTMsAndCorpora')) "a WinForms LinkLabel (Pre-translate's TM link) is clicked by posted mouse messages (nearest $screen)"
+        WaitFor { $sel.LinkClicks -ge 1 }
+        Check ($sel.LinkClicks -eq 1) "and its link saw exactly one click, although it is right-aligned ($($sel.LinkClicks))"
+        $log3 = Get-Content (Join-Path $env:SV_TEST_DATA 'editor.log') -ErrorAction SilentlyContinue
+        $at = @($log3 | Where-Object { $_ -like '*press click llSelectTMsAndCorpora: helper *: click at *' }) | Select-Object -Last 1
+        Check ($at -ne $null) "the helper logs where it clicked ($at)"
+        $share = @($log3 | Where-Object { $_ -like '*press click llSelectTMsAndCorpora: helper *: link at *of the label*' }) | Select-Object -Last 1
+        Check ($share -ne $null) "and where the link is in the label ($share)"
+
+        Check (Call 'PressRibbonIn' @($h, 'rpgTest', 'Pre-translate')) "a ribbon button is clicked by posted mouse messages, not Invoke (nearest $screen)"
+        WaitFor { $sel.RibbonButton.Ups -ge 1 }
+        $rb = $sel.RibbonButton
+        Check ($rb.Downs -eq 1 -and $rb.Ups -eq 1 -and $sel.OtherButton.Downs -eq 0) "exactly one down and up, on that button only (down $($rb.Downs), up $($rb.Ups), other $($sel.OtherButton.Downs))"
+        Check ([Math]::Abs($rb.X - $rb.Width / 2) -le 2 -and [Math]::Abs($rb.Y - $rb.Height / 2) -le 2) "at its middle in its own pixels, whatever this screen's scale ($($rb.X),$($rb.Y) in $($rb.Width)x$($rb.Height))"
+    }
     Check (-not (Call 'PressRibbonIn' @($h, 'rpgTest', 'No such button'))) 'a ribbon button that is not there is not clicked'
     $log3 = Get-Content (Join-Path $env:SV_TEST_DATA 'editor.log') -ErrorAction SilentlyContinue
     $where = @($log3 | Where-Object { $_ -like '*ribbon rpgTest / Pre-translate: helper *: click at *scale*' }) | Select-Object -Last 1
     Check ($where -ne $null) "and the log says where, in which window, at which scale ($where)"
 
-    Check ($sel.Location.X -le -30000) 'the selector test window stayed off screen'
+    Check $offScreen 'the selector test window stayed off every screen'
 }
 finally {
     $sel.CloseFromAnyThread()
@@ -1104,7 +1171,11 @@ try {
 
     # The helper (memoQ's ribbon is pressed this way): pressed, pending, ended.
     Check (Call 'PressThroughHelperIn' @($bh, 'bOK')) 'the busy button is pressed through the helper'
-    Start-Sleep -Milliseconds 300
+    # The click crosses into another process and is written to a file: under
+    # load that took longer than a fixed 300 ms once. It stays busy 8 s, so
+    # waiting up to 5 s for it still sees it busy.
+    $deadline = [DateTime]::Now.AddSeconds(5)
+    while ((Clicks) -lt 2 -and [DateTime]::Now -lt $deadline) { Start-Sleep -Milliseconds 100 }
     Check ((Clicks) -eq 2 -and @(Get-Content $events | Where-Object { $_ -eq 'click returned' }).Count -eq 1) 'and its click is still busy'
     WaitReturned 2
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -1115,7 +1186,11 @@ finally {
     if (-not $busy.HasExited) { $busy.Kill() }
 }
 $log = Get-Content (Join-Path $env:SV_TEST_DATA 'editor.log') -ErrorAction SilentlyContinue
-Check (@($log | Where-Object { $_ -like '*helper for test press bOK ended (its press was still pending)*' }).Count -ge 1) 'the log says the helper was ended with its press pending'
+# Normally the helper is still inside its Invoke after 1.5 s and is ended
+# with the press pending. Under load it once ended by itself first; either way
+# the press reached the window and nothing waited on it, which is what matters.
+$ended = @($log | Where-Object { $_ -like '*helper for test press bOK ended (its press was still pending)*' -or $_ -like '*helper for test press bOK finished by itself, exit code 0*' }) | Select-Object -Last 1
+Check ($ended -ne $null) "the log says how the helper ended: with its press pending, or by itself once pressed ($ended)"
 Check (@($log | Where-Object { $_ -like '*Windows: checked state of cbUseMT = True*' }).Count -ge 1) "every read is in the harness's own editor.log, not the real one"
 
 Write-Host ''

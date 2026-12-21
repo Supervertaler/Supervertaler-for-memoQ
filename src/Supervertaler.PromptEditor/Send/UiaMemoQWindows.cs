@@ -566,20 +566,115 @@ namespace Supervertaler.PromptEditor.Send
 
         /// <summary>
         /// The helper's "click" mode: clicks the link of a WinForms LinkLabel (the
-        /// window given) by posted mouse messages, at the middle of the link's own
-        /// rectangle, or of the label when no link is found.
+        /// window given) by posted mouse messages, at the middle of the link, or
+        /// of the label when it holds no link.
+        ///
+        /// <para>Where the link is comes from the label's own accessibility
+        /// object, as a share of the label's width and height, and is put on the
+        /// label's client area. Its rectangle on the screen cannot be used: on a
+        /// screen whose scaling is not the main screen's (memoQ on the laptop at
+        /// 250% with the main screen at 125%, or on a 100% screen beside it), the
+        /// link's rectangle and the label's come back in different coordinates,
+        /// measured 21 December 2026: the click was computed thousands of pixels
+        /// outside the label and refused, so Send stopped at the TM link. Both
+        /// read from one object are in the same coordinates, whatever they are.</para>
         /// </summary>
         private static int ClickMain(IUIAutomation uia, IntPtr label)
         {
-            var e = uia.ElementFromHandle(label);
-            IUIAutomationElement link = null;
-            var children = e.FindAll(TreeScope.Children, uia.CreateTrueCondition());
-            for (var i = 0; children != null && i < children.get_Length() && link == null; i++)
-                if (IsLink(children.GetElement(i))) link = children.GetElement(i);
-            if (link == null) Say("no link inside: clicking the label's middle");
-            if (!PostMouseClick(uia, link ?? e, label)) { Say("missing"); return 2; }
+            if (!LinkShare(label, out var fx, out var fy, out var how)) { Say(how); Say("missing"); return 2; }
+            Say(how);
+            if (!PostClickAtShare(label, fx, fy)) { Say("missing"); return 2; }
             Say("pressed");
             return 0;
+        }
+
+        /// <summary>
+        /// The middle of the label's link, as a share (0 to 1) of the label's
+        /// width and height, from the label's accessibility object; the middle
+        /// of the label when it has no link. False, with the reason, when the
+        /// label or its link has no size or the point is not inside the label.
+        /// </summary>
+        private static bool LinkShare(IntPtr label, out double fx, out double fy, out string how)
+        {
+            fx = fy = 0.5;
+            var iid = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71"); // IAccessible
+            if (AccessibleObjectFromWindow(label, OBJID_CLIENT, ref iid, out var o) != 0 || o == null)
+            {
+                how = "the label has no accessibility object";
+                return false;
+            }
+            try
+            {
+                var acc = (Accessibility.IAccessible)o;
+                acc.accLocation(out var l, out var t, out var w, out var h, 0);
+                if (w <= 0 || h <= 0) { how = "the label has no size (" + w + "x" + h + ")"; return false; }
+
+                int lx = 0, ly = 0, lw = 0, lh = 0;
+                var found = false;
+                var count = acc.accChildCount;
+                if (count > 0)
+                {
+                    var kids = new object[count];
+                    AccessibleChildren(acc, 0, count, kids, out var got);
+                    for (var i = 0; i < got && !found; i++)
+                    {
+                        if (kids[i] is Accessibility.IAccessible child)
+                        {
+                            if (Convert.ToInt32(child.get_accRole(0)) == 0x1E) // ROLE_SYSTEM_LINK
+                            {
+                                child.accLocation(out lx, out ly, out lw, out lh, 0);
+                                found = true;
+                            }
+                        }
+                        else if (kids[i] is int id && Convert.ToInt32(acc.get_accRole(id)) == 0x1E)
+                        {
+                            acc.accLocation(out lx, out ly, out lw, out lh, id);
+                            found = true;
+                        }
+                    }
+                }
+                if (!found) { how = "no link inside: clicking the label's middle"; return true; }
+                if (lw <= 0 || lh <= 0) { how = "the link has no size (" + lw + "x" + lh + ")"; return false; }
+
+                fx = (lx + lw / 2.0 - l) / w;
+                fy = (ly + lh / 2.0 - t) / h;
+                how = "link at " + fx.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + ", "
+                      + fy.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + " of the label (label "
+                      + l + "," + t + " " + w + "x" + h + ", link " + lx + "," + ly + " " + lw + "x" + lh + ")";
+                if (fx < 0 || fx > 1 || fy < 0 || fy > 1) { how += ": not inside the label"; return false; }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                how = "the link's place could not be read: " + ex.Message;
+                return false;
+            }
+            finally { Marshal.ReleaseComObject(o); }
+        }
+
+        /// <summary>A posted click at a share of <paramref name="owner"/>'s client area, in the window's own pixels.</summary>
+        private static bool PostClickAtShare(IntPtr owner, double fx, double fy)
+        {
+            var before = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(owner));
+            try
+            {
+                GetClientRect(owner, out RECT client);
+                if (client.Right <= 0 || client.Bottom <= 0) { Say("the window has no client area"); return false; }
+                var x = Math.Min(client.Right - 1, (int)Math.Floor(fx * client.Right));
+                var y = Math.Min(client.Bottom - 1, (int)Math.Floor(fy * client.Bottom));
+                Say("click at " + x + "," + y + " in " + ClassName(owner) + " " + owner.ToInt64().ToString("X")
+                    + " (client " + client.Right + "x" + client.Bottom + ")");
+                return PostClickAt(owner, x, y);
+            }
+            finally { if (before != IntPtr.Zero) SetThreadDpiAwarenessContext(before); }
+        }
+
+        private static bool PostClickAt(IntPtr owner, int x, int y)
+        {
+            var at = new IntPtr((y << 16) | (x & 0xFFFF));
+            return PostMessage(owner, WM_MOUSEMOVE, IntPtr.Zero, at)
+                   && PostMessage(owner, WM_LBUTTONDOWN, new IntPtr(MK_LBUTTON), at)
+                   && PostMessage(owner, WM_LBUTTONUP, IntPtr.Zero, at);
         }
 
         /// <summary>
@@ -627,11 +722,7 @@ namespace Supervertaler.PromptEditor.Send
                     + " (client " + client.Right + "x" + client.Bottom + ", scale " + scale.ToString("0.###",
                     System.Globalization.CultureInfo.InvariantCulture) + ")");
                 if (x < 0 || y < 0 || x >= client.Right || y >= client.Bottom) { Say("the click would land outside the window"); return false; }
-
-                var at = new IntPtr((y << 16) | (x & 0xFFFF));
-                return PostMessage(owner, WM_MOUSEMOVE, IntPtr.Zero, at)
-                       && PostMessage(owner, WM_LBUTTONDOWN, new IntPtr(MK_LBUTTON), at)
-                       && PostMessage(owner, WM_LBUTTONUP, IntPtr.Zero, at);
+                return PostClickAt(owner, x, y);
             }
             finally { if (before != IntPtr.Zero) SetThreadDpiAwarenessContext(before); }
         }
@@ -1361,6 +1452,10 @@ namespace Supervertaler.PromptEditor.Send
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, StringBuilder name, int max);
         [DllImport("oleacc.dll")]
         private static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint objectId, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out object accessible);
+
+        [DllImport("oleacc.dll")]
+        private static extern int AccessibleChildren(Accessibility.IAccessible container, int start, int count,
+            [Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 2)] object[] children, out int obtained);
 
         private const uint BM_CLICK = 0x00F5, BM_GETCHECK = 0x00F0, WM_GETTEXT = 0x000D, PBM_GETRANGE = 0x0407, PBM_GETPOS = 0x0408;
         private const uint OBJID_CLIENT = 0xFFFFFFFC;
