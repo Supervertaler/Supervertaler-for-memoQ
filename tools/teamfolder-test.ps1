@@ -99,10 +99,10 @@ $curated = $catalog.GetMethod('Curated', $B)
 $firstOpenAi = @($curated.Invoke($null, @($openAi)))[0].Id
 Check ($def.Invoke($null, @($openAi)) -eq 'gpt-6.2-sol') "OpenAI's default is GPT-6.2 Sol ($($def.Invoke($null, @($openAi))))"
 Check ($firstOpenAi -ne 'gpt-6.2-sol') "  which is not the list's first entry ($firstOpenAi), so the pickers must ask for it"
-# Anthropic has a named default too (Sonnet 5.5, where Haiku heads the list);
+# Anthropic has a named default too (Sonnet 5.6, where Haiku heads the list);
 # a provider without one keeps its first entry.
 $google = $providers.GetField('Google', $B).GetValue($null)
-Check ($def.Invoke($null, @($anthropic)) -eq 'claude-sonnet-5-5') "Anthropic's default is Sonnet 5.5 ($($def.Invoke($null, @($anthropic))))"
+Check ($def.Invoke($null, @($anthropic)) -eq 'claude-sonnet-5-6') "Anthropic's default is Sonnet 5.6 ($($def.Invoke($null, @($anthropic))))"
 Check ($def.Invoke($null, @($google)) -eq @($curated.Invoke($null, @($google)))[0].Id) "a provider with no named default keeps its first entry"
 
 foreach ($form in 'Supervertaler.MemoQ\Settings\OptionsForm.cs', 'Supervertaler.PromptEditor\SettingsForm.cs') {
