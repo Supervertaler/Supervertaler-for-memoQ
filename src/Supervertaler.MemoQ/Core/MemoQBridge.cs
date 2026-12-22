@@ -1189,6 +1189,19 @@ namespace Supervertaler.MemoQ.Core
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var body = new GridBody { Connected = PreviewStore.ToolAlive };
+
+            // memoQ's own rows, when they can be read; else the live view's paragraphs.
+            var first = PreviewStore.Documents().FirstOrDefault();
+            MemoQRows.Snapshot memoQ = null;
+            var got = first == null ? MemoQRows.Outcome.Unavailable : MemoQRows.Read(first.DocumentGuid, out memoQ);
+            if (got == MemoQRows.Outcome.Busy)
+            {
+                // A dialogue or a send: whatever is on screen stays until memoQ is free.
+                body.Busy = true;
+                body.Rows = new GridRowBody[0];
+                TryWrite(ctx, 200, Json(body));
+                return;
+            }
             body.Version = GridVersion(body.Connected);
             if (string.Equals(Query(ctx)["since"], body.Version, StringComparison.Ordinal))
             {
@@ -1205,10 +1218,13 @@ namespace Supervertaler.MemoQ.Core
                 var document = open.FirstOrDefault();
                 if (document == null) { body.Rows = new GridRowBody[0]; break; }
 
-                var r = GridRows.Build(document, open, SendInProgress.Last(), PreviewStore.GetActive());
+                var exact = memoQ != null && memoQ.Document == document.DocumentGuid;
+                var r = exact ? GridRows.BuildExact(memoQ, document, open, SendInProgress.Last())
+                    : GridRows.Build(document, open, SendInProgress.Last(), PreviewStore.GetActive());
                 var now = PreviewStore.Documents().FirstOrDefault();
                 if (now != null && now.DocumentGuid != document.DocumentGuid) continue;
 
+                body.Exact = exact;
                 body.Document = r.DocumentName;
                 body.DocumentGuid = r.DocumentGuid.ToString();
                 body.ActiveKey = r.ActiveKey;
@@ -1217,7 +1233,8 @@ namespace Supervertaler.MemoQ.Core
                 {
                     Key = x.Key, PartId = x.PartId, SourceStart = x.SourceStart, SourceLength = x.SourceLength,
                     Source = x.Source, InMemoQ = x.InMemoQ, Shared = x.InMemoQShared, Staged = x.Staged,
-                    State = x.State, Note = x.Note, Joined = x.Joined
+                    State = x.State, Note = x.Note, Joined = x.Joined,
+                    Number = x.Number, Status = x.Status, MatchRate = x.MatchRate, Locked = x.Locked
                 }).ToArray();
                 break;
             }
@@ -1230,7 +1247,7 @@ namespace Supervertaler.MemoQ.Core
         private static string GridVersion(bool connected)
         {
             var send = SendInProgress.Last();
-            return string.Join(".", PreviewStore.Changes, CaptureStore.Changes, StagedTranslations.Changes,
+            return string.Join(".", MemoQRows.Changes, PreviewStore.Changes, CaptureStore.Changes, StagedTranslations.Changes,
                 send == null ? "-" : send.Token + (send.EndBatch == long.MaxValue ? "r" : "e"), connected ? "c" : "d");
         }
 
@@ -3144,6 +3161,8 @@ namespace Supervertaler.MemoQ.Core
             [DataMember(Name = "activeKey", EmitDefaultValue = false)] public string ActiveKey { get; set; }
             [DataMember(Name = "lastUpdate", EmitDefaultValue = false)] public string LastUpdate { get; set; }
             [DataMember(Name = "ms")] public long Ms { get; set; }
+            /// <summary>The rows are memoQ's own, not the live view's paragraphs.</summary>
+            [DataMember(Name = "exact")] public bool Exact { get; set; }
             [DataMember(Name = "rows", EmitDefaultValue = false)] public GridRowBody[] Rows { get; set; }
         }
 
@@ -3161,6 +3180,10 @@ namespace Supervertaler.MemoQ.Core
             [DataMember(Name = "state")] public string State { get; set; }
             [DataMember(Name = "note", EmitDefaultValue = false)] public string Note { get; set; }
             [DataMember(Name = "joined", EmitDefaultValue = false)] public bool Joined { get; set; }
+            [DataMember(Name = "number", EmitDefaultValue = false)] public int Number { get; set; }
+            [DataMember(Name = "status", EmitDefaultValue = false)] public int Status { get; set; }
+            [DataMember(Name = "matchRate", EmitDefaultValue = false)] public int MatchRate { get; set; }
+            [DataMember(Name = "locked", EmitDefaultValue = false)] public bool Locked { get; set; }
         }
 
         [DataContract]

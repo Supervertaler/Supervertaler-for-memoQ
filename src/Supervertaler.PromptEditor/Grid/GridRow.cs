@@ -60,5 +60,11 @@ namespace Supervertaler.PromptEditor.Grid
         /// <summary>Where go to aims: the live paragraph, and the row's place in its source (length 0: the whole paragraph).</summary>
         public string PartId;
         public int SourceStart, SourceLength;
+
+        /// <summary>memoQ's own row number, from 1; 0 when only the paragraphs are known.</summary>
+        public int Number;
+        public bool Locked;
+        /// <summary>memoQ's status in words; null when only the paragraphs are known.</summary>
+        public string Status;
     }
 }

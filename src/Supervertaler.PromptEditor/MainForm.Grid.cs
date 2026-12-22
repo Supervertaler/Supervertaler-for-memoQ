@@ -114,7 +114,7 @@ namespace Supervertaler.PromptEditor
             var follow = s.ActiveKey != null && s.ActiveKey != _gridActive
                          && (_gridActive == null || switched || _grid.Grid.InView(_gridActive));
 
-            _grid.Display(s.Link, s.Document, s.Rows, s.LastUpdate, s.DocumentKey, s.Error);
+            _grid.Display(s.Link, s.Document, s.Rows, s.LastUpdate, s.DocumentKey, s.Error, s.Paragraphs);
             if (follow) _grid.Grid.ShowKey(s.ActiveKey);
             if (s.DocumentKey != null) _gridDocument = s.DocumentKey;
             _gridActive = s.Link == GridView.Link.Live || s.Link == GridView.Link.Disconnected ? s.ActiveKey : null;
@@ -124,7 +124,8 @@ namespace Supervertaler.PromptEditor
         /// <summary>Double-click or Enter: memoQ moves there. Away from the UI thread; a failure says so in the status bar.</summary>
         private void GoToInMemoQ(GridRow row)
         {
-            if (row?.PartId == null) return;
+            if (row == null) return;
+            if (row.PartId == null) { _status.Text = "This row was not found in memoQ's live view, so memoQ cannot be moved to it."; return; }
             _status.Text = "Moving memoQ to the row...";
             Task.Run(() =>
             {

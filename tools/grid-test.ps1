@@ -131,7 +131,7 @@ Check 'row 10: nothing staged, and memoQ''s own text shown' ((StateOf 10) -eq 'n
 Check 'row 11: staged, not asked during the send: not delivered' ((StateOf 11) -eq 'notdelivered') $r.Body
 Check 'the staged text is shown beside memoQ''s' ((RowOf $g 'mQ-default-v-3')[0].staged -eq (Tgt 3) -and (RowOf $g 'mQ-default-v-3')[0].inMemoQ -eq 'Iets heel anders.') $r.Body
 Check 'the cursor''s row is named' ($g.activeKey -eq (RowOf $g 'mQ-default-v-2')[0].key) $r.Body
-Check 'no row numbers' (-not $r.Body.Contains('"number"')) $r.Body
+Check 'only paragraphs known: no row numbers, and it says so' ($g.exact -eq $false -and -not $r.Body.Contains('"number"')) $r.Body
 
 Write-Host '--- "unchanged" when nothing has moved, and not after'
 $v1 = $g.version
@@ -405,6 +405,15 @@ try {
     Check 'pop-out closed during a refresh: the grid is back in the window, alive, with the new rows' (-not $view.IsDisposed -and $view.FindForm() -eq $main -and @($grid.Rows).Count -eq 7)
     $main.PerformLayout(); $view.Parent.PerformLayout()
     Check 'put back: shown, and still below the strip, so Pop out is not cut off' ((Shown $view) -and $view.Top -ge $strip.Bottom) "grid $($view.Top), strip $($strip.Bottom)"
+
+    Write-Host '--- memoQ''s statuses, and the line saying only paragraphs are known'
+    $st = { param($a, $b) $feedT.GetMethod('StatusText', $Static).Invoke($null, @([int]$a, [int]$b)) }
+    Check 'status words' ((& $st 0 0) -eq 'Not started' -and (& $st 1000 101) -eq 'Pre-translated 101%' -and (& $st 3000 0) -eq 'Confirmed' -and (& $st 1234 0) -eq 'Status 1234')
+    $banner = $viewT.GetField('_banner', $Inst).GetValue($view)
+    $low = Snap 'Live' (Rows 3) $null 'doc-b'; $snapT.GetField('Paragraphs').SetValue($low, $true); Apply $low
+    Check 'paragraphs only: the banner says so' ((Shown $banner) -and $banner.Text -like '*paragraphs*') $banner.Text
+    Apply (Snap 'Live' (Rows 3) $null 'doc-b')
+    Check 'memoQ''s own rows: no banner' (-not (Shown $banner))
 
     Write-Host '--- the counts add up'
     $all = [Activator]::CreateInstance([Collections.Generic.List`1].MakeGenericType($rowT))

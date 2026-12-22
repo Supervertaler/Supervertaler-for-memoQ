@@ -76,12 +76,19 @@ function Rows {
         (Row 'p-12' 'Store the bicycle in a dry place.' 'Bewaar de fiets op een droge plaats.' 'Bewaar de fiets op een droge plaats.' 'Landed'),
         (Row 'p-13' 'The warranty does not cover damage caused by a fall.' '' 'De garantie dekt geen schade door een val.' 'Waiting')
     ) | ForEach-Object { $list.Add($_) }
+    if (-not $script:paragraphs) {
+        $status = 'Confirmed', 'Edited', 'Not started', 'Pre-translated 101%', 'Not started', 'Edited', 'Machine-translated', 'Not started', 'Not started', 'Rejected', 'Reviewer 1 confirmed', 'Not started'
+        for ($i = 0; $i -lt $list.Count; $i++) {
+            $rowT.GetField('Number').SetValue($list[$i], 823 + $i); $rowT.GetField('Status').SetValue($list[$i], $status[$i])
+            $rowT.GetField('Locked').SetValue($list[$i], [bool](@(0, 7) -contains $i)); $rowT.GetField('Joined').SetValue($list[$i], $false)
+        }
+    }
     return ,$list
 }
 $document = 'City bicycle manual.docx'
 
 function Display($view, $link, $doc, $rows, $last) {
-    $a = [object[]]::new(6); $a[0] = [Enum]::Parse($linkT, $link); $a[1] = $doc; $a[2] = $rows; $a[3] = $last
+    $a = [object[]]::new(7); $a[6] = $false; $a[0] = [Enum]::Parse($linkT, $link); $a[1] = $doc; $a[2] = $rows; $a[3] = $last
     $view.GetType().GetMethod('Display', $Inst).Invoke($view, $a) | Out-Null
 }
 function SelectRow($view, $key) {

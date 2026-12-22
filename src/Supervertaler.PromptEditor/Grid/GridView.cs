@@ -77,11 +77,11 @@ namespace Supervertaler.PromptEditor.Grid
         /// document, there are none.
         /// </summary>
         public void Display(Link link, string document, IList<GridRow> rows, DateTime? lastUpdate = null,
-            string documentKey = null, string error = null)
+            string documentKey = null, string error = null, bool paragraphs = false)
         {
             // Visible reads false while the window is hidden, so whether the banner
             // shows is decided here, not read back from it.
-            var banner = link == Link.Disconnected || link == Link.Error;
+            var banner = link == Link.Disconnected || link == Link.Error || (link == Link.Live && paragraphs);
 
             // Another document: its rows start at the top, with nothing selected.
             var fromTop = documentKey != null && _documentKey != null && documentKey != _documentKey;
@@ -89,7 +89,8 @@ namespace Supervertaler.PromptEditor.Grid
             switch (link)
             {
                 case Link.Live:
-                    _banner.Visible = false;
+                    _banner.Text = "memoQ's own segments cannot be read at the moment, so this shows its paragraphs, without segment numbers, statuses or locks.";
+                    _banner.Visible = paragraphs;
                     Grid.Stale = false;
                     Grid.SetRows(rows, fromTop);
                     break;

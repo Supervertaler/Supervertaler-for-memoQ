@@ -674,11 +674,20 @@ document is a public type. `TranslationControl` (MemoQ.Translation.GUI.dll, a Wi
 control) has `Document` and `ActiveRowIndex`; `TranslationDocument` has `DocumentGuid`,
 `AllRowCount`, `GetRowNoFilterSort(int)` and `GetRowBySegmentId(Guid, out int)`; a
 `TranslationRow` has `RowID`, `Source`, `Target` and `Decoration` (`Locked`,
-`TranslationState`, `MatchRate`, comments). All public. States: NotStarted 0,
+`TranslationState`, `MatchRate`, comments). All public (`ActiveRow` is internal: use
+`ActiveRowIndex` with the document's indexer, both in the filtered order). States: NotStarted 0,
 PreTranslated 1000, PartiallyEdited 2000, ManuallyConfirmed 3000, Reviewer1Confirmed
 3200, AssembledFromFragments 4000, Proofread 5000, MachineTranslated 6000, Rejected 7000.
 
-Not yet proven: finding the control from inside the running memoQ; that `RowID` is the
+**Built on 22 December 2026:** `Core/MemoQRows.cs` reads them, `GridRows.BuildExact` adds
+what is staged, `tools/grid-exact-test.ps1` tests it against a stand-in editor on a UI
+thread of its own, and checks the installed memoQ for every member used. Run that
+check after every memoQ upgrade. A text object is replaced when its text changes, so an
+idle look compares references. There: 10,000 rows in about 120 ms, unchanged 3 ms, the
+UI thread held 18 ms at most. memoQ stores a tag as U+FFFD (inline) or U+FFFC
+(structural), without saying which; the row memoQ asked about supplies the numbers.
+
+Not yet proven in the running memoQ: finding the control from inside the running memoQ; that `RowID` is the
 segment id memoQ sends with a translation request (expected, to be checked); the cost
 of a refresh at 5,000 rows. Rules for the build:
 

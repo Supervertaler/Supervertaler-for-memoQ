@@ -20,6 +20,7 @@ namespace Supervertaler.PromptEditor.Grid
         [DataMember(Name = "activeKey")] public string ActiveKey { get; set; }
         [DataMember(Name = "lastUpdate")] public string LastUpdate { get; set; }
         [DataMember(Name = "ms")] public long Ms { get; set; }
+        [DataMember(Name = "exact")] public bool Exact { get; set; }
         [DataMember(Name = "rows")] public GridAnswerRow[] Rows { get; set; }
     }
 
@@ -37,6 +38,10 @@ namespace Supervertaler.PromptEditor.Grid
         [DataMember(Name = "state")] public string State { get; set; }
         [DataMember(Name = "note")] public string Note { get; set; }
         [DataMember(Name = "joined")] public bool Joined { get; set; }
+        [DataMember(Name = "number")] public int Number { get; set; }
+        [DataMember(Name = "status")] public int Status { get; set; }
+        [DataMember(Name = "matchRate")] public int MatchRate { get; set; }
+        [DataMember(Name = "locked")] public bool Locked { get; set; }
     }
 
     /// <summary>memoQ is not running, or its add-in is not listening.</summary>
@@ -56,6 +61,8 @@ namespace Supervertaler.PromptEditor.Grid
         public DateTime? LastUpdate;
         /// <summary>How long the plugin took to build the rows, for the log.</summary>
         public long PluginMs;
+        /// <summary>The rows are the live view's paragraphs: memoQ's own could not be read.</summary>
+        public bool Paragraphs;
     }
 
     /// <summary>
@@ -148,6 +155,7 @@ namespace Supervertaler.PromptEditor.Grid
             var s = Next(a.Connected ? GridView.Link.Live : GridView.Link.Disconnected, a.Document, a.DocumentGuid, rows, null, force: true);
             s.ActiveKey = a.ActiveKey;
             s.PluginMs = a.Ms;
+            s.Paragraphs = !a.Exact;
             if (DateTime.TryParse(a.LastUpdate, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var t)) s.LastUpdate = t;
             return s;
         }
@@ -159,7 +167,7 @@ namespace Supervertaler.PromptEditor.Grid
             var s = new GridSnapshot
             {
                 Seq = ++_seq, Link = link, Document = document, DocumentKey = key, Rows = rows, Error = error,
-                LastUpdate = _last?.LastUpdate, ActiveKey = _last?.ActiveKey
+                LastUpdate = _last?.LastUpdate, ActiveKey = _last?.ActiveKey, Paragraphs = _last?.Paragraphs ?? false
             };
             _last = s;
             return s;
@@ -177,10 +185,29 @@ namespace Supervertaler.PromptEditor.Grid
                     Source = r.Source ?? "", InMemoQ = r.InMemoQ ?? "", InMemoQShared = r.Shared,
                     Staged = string.IsNullOrEmpty(r.Staged) ? null : r.Staged,
                     State = StateOf(r.State), StateNote = r.Note, Joined = r.Joined,
-                    Active = r.Key != null && r.Key == a.ActiveKey
+                    Active = r.Key != null && r.Key == a.ActiveKey,
+                    Number = r.Number, Locked = r.Locked, Status = r.Number > 0 ? StatusText(r.Status, r.MatchRate) : null
                 });
             }
             return list;
+        }
+
+        /// <summary>memoQ's row status, in the words of memoQ's own filter.</summary>
+        internal static string StatusText(int status, int matchRate)
+        {
+            switch (status)
+            {
+                case 0: return "Not started";
+                case 1000: return matchRate > 0 ? "Pre-translated " + matchRate + "%" : "Pre-translated";
+                case 2000: return "Edited";
+                case 3000: return "Confirmed";
+                case 3200: return "Reviewer 1 confirmed";
+                case 4000: return "From fragments";
+                case 5000: return "Reviewer 2 confirmed";
+                case 6000: return "Machine-translated";
+                case 7000: return "Rejected";
+                default: return "Status " + status;
+            }
         }
 
         internal static RowState StateOf(string s)

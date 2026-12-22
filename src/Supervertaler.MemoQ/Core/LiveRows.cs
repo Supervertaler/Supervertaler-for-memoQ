@@ -227,7 +227,7 @@ namespace Supervertaler.MemoQ.Core
         /// paragraph as the live view sent it (markup skipped, whitespace runs
         /// one space).
         /// </summary>
-        private static string WordsWithMap(string raw, out int[] map)
+        internal static string WordsWithMap(string raw, out int[] map)
         {
             raw = raw ?? "";
             var sb = new StringBuilder(raw.Length);

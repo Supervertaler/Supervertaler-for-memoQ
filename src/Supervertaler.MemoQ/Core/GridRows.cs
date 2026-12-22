@@ -25,6 +25,9 @@ namespace Supervertaler.MemoQ.Core
             public bool InMemoQShared;
             public string State, Note;
             public bool Joined;
+            /// <summary>memoQ's own number, status and match rate, and whether it is locked. 0 when only paragraphs are known.</summary>
+            public int Number, Status, MatchRate;
+            public bool Locked;
         }
 
         internal sealed class Result
@@ -89,6 +92,133 @@ namespace Supervertaler.MemoQ.Core
 
             result.ActiveKey = ActiveKey(items, result.Rows, active);
             return result;
+        }
+
+        public const string LockedNote = "The row is locked in memoQ, so a send leaves it out.";
+
+        /// <summary>
+        /// memoQ's own rows, one for one, with what is staged for each. A captured
+        /// row is found by the segment id memoQ sends with a request, which is the
+        /// row's own; failing that by its words, when only one captured row has them.
+        /// </summary>
+        public static Result BuildExact(MemoQRows.Snapshot memoQ, PreviewStore.Part document, IList<PreviewStore.Part> open,
+            SendInProgress.LastSend send)
+        {
+            var result = new Result { DocumentGuid = document.DocumentGuid, DocumentName = document.DocumentName, LastUpdateUtc = memoQ.ReadUtc };
+            var sendHere = send != null && send.Document == document.DocumentGuid && send.EndBatch != long.MaxValue ? send : null;
+            var pair = (document.SourceLangCode ?? "?") + "-" + (document.TargetLangCode ?? "?");
+
+            var byId = new Dictionary<Guid, CaptureStore.Row>();
+            var byWords = new Dictionary<string, CaptureStore.Row>(StringComparer.Ordinal);
+            foreach (var c in LiveRows.RowsFor(document, open))
+            {
+                byId[c.Id] = c;
+                var words = Squeezed(c.Source);
+                byWords[words] = byWords.ContainsKey(words) ? null : c; // two rows alike: neither
+            }
+
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            var place = new Places(PreviewStore.Rows(document.DocumentGuid));
+            foreach (var r in memoQ.Rows)
+            {
+                if (!byId.TryGetValue(r.Id, out var captured)) byWords.TryGetValue(Squeezed(r.Source), out captured);
+                var item = new StagingVerdict.Item
+                {
+                    Row = captured, Variants = StagedTranslations.VariantsOf(captured?.Source ?? r.Source, pair),
+                    CompareTarget = Squeezed(r.Target), CompareWhole = true, Squeezed = true
+                };
+                var row = new Row
+                {
+                    Key = UniqueKey(keys, r.Id.ToString("N")), Number = r.Number, Status = r.Status, MatchRate = r.MatchRate, Locked = r.Locked,
+                    // memoQ's text says where a tag is, not which; what was asked and delivered does.
+                    Source = captured != null && Squeezed(captured.Source) == Squeezed(r.Source) ? captured.Source : r.Source,
+                    InMemoQ = captured?.Delivered != null && Squeezed(captured.Delivered) == item.CompareTarget ? captured.Delivered : r.Target
+                };
+                place.Next(r.Source, out row.PartId, out row.SourceStart, out row.SourceLength);
+                Judge(item, row, sendHere);
+                if (r.Locked && (row.State == Waiting || row.State == NotDelivered)) row.Note = LockedNote;
+                if (r.Id == memoQ.ActiveId) result.ActiveKey = row.Key;
+                result.Rows.Add(row);
+            }
+            return result;
+        }
+
+        private static string Squeezed(string text) => LiveRows.Words(text).Replace(" ", "");
+
+        /// <summary>
+        /// Where each row stands in the live view's paragraphs, for go to: both
+        /// have the document's text in order, so one walk places them. A row that
+        /// does not follow on is looked for at the start of the next few
+        /// paragraphs, else left without a place.
+        /// </summary>
+        private sealed class Places
+        {
+            private const int LookAhead = 50;
+            private readonly IList<PreviewStore.Part> _parts;
+            // Each paragraph is squeezed once, however often a row looks ahead over it.
+            private readonly string[] _texts;
+            private readonly int[][] _maps;
+            private int _part = -1, _at;
+            private string _text = "";
+            private int[] _map = new int[0];
+
+            public Places(IList<PreviewStore.Part> parts)
+            {
+                _parts = parts; _texts = new string[parts.Count]; _maps = new int[parts.Count][];
+                Open(0);
+            }
+
+            private void Open(int part)
+            {
+                _part = part; _at = 0; _text = "";
+                if (part >= _parts.Count) return;
+                if (_texts[part] == null) _texts[part] = Squeeze(_parts[part].Source, out _maps[part]);
+                _text = _texts[part]; _map = _maps[part];
+            }
+
+            private static string Squeeze(string raw, out int[] map)
+            {
+                var words = LiveRows.WordsWithMap(raw, out var all);
+                var sb = new System.Text.StringBuilder(words.Length);
+                var kept = new List<int>(words.Length);
+                for (var i = 0; i < words.Length; i++)
+                    if (words[i] != ' ') { sb.Append(words[i]); kept.Add(all[i]); }
+                map = kept.ToArray();
+                return sb.ToString();
+            }
+
+            public void Next(string source, out string partId, out int start, out int length)
+            {
+                partId = null; start = 0; length = 0;
+                var row = Squeeze(source, out _);
+                if (row.Length == 0) return;
+                if (Take(row, ref partId, ref start, ref length)) return;
+
+                var part = _part; var at = _at;
+                for (var ahead = part + 1; ahead < _parts.Count && ahead <= part + LookAhead; ahead++)
+                {
+                    Open(ahead);
+                    if (Take(row, ref partId, ref start, ref length)) return;
+                }
+                Open(part); _at = at;
+            }
+
+            private bool Take(string row, ref string partId, ref int start, ref int length)
+            {
+                var fromPart = _part; var fromAt = _at;
+                while (_at >= _text.Length && _part < _parts.Count) Open(_part + 1);
+                if (_part >= _parts.Count) { Open(fromPart); _at = fromAt; return false; }
+
+                var id = _parts[_part].PartId; var first = _map[_at]; var last = first; var inFirst = true;
+                for (var i = 0; i < row.Length; i++, _at++)
+                {
+                    while (_at >= _text.Length && _part < _parts.Count) { Open(_part + 1); inFirst = false; }
+                    if (_part >= _parts.Count || (_text[_at] != row[i] && _text[_at] != LiveRows.Garble)) { Open(fromPart); _at = fromAt; return false; }
+                    if (inFirst) last = _map[_at];
+                }
+                partId = id; start = first; length = last - first + 1;
+                return true;
+            }
         }
 
         private static void Judge(StagingVerdict.Item item, Row row, SendInProgress.LastSend send)

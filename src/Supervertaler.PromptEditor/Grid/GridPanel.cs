@@ -14,10 +14,9 @@ namespace Supervertaler.PromptEditor.Grid
     /// draws only the rows on screen, so 10,000 rows cost what 20 do. A row is as
     /// tall as its longest cell, wrapped, and never taller than the view.</para>
     ///
-    /// <para>No row numbers: the live view's paragraphs are not memoQ's rows (a
-    /// line-break tag makes one row two paragraphs) and memoQ gives a plugin no
-    /// row position, so any number here could name a row memoQ numbers
-    /// differently.</para>
+    /// <para>memoQ's row numbers, locks and statuses show when the rows are memoQ's
+    /// own. When only the live view's paragraphs are known they are left out: a
+    /// number made up here could name a row memoQ numbers differently.</para>
     ///
     /// <para>Rows are found again by <see cref="GridRow.Key"/>, so new rows keep
     /// the top row and the selection where they were.</para>
@@ -80,6 +79,8 @@ namespace Supervertaler.PromptEditor.Grid
             _rows = rows ?? new GridRow[0];
             _laid.Clear();
             _index = null;
+            _numbered = _rows.Count > 0 && _rows[0].Number > 0;
+            _lastNumber = _numbered ? _rows[_rows.Count - 1].Number : 0;
             _scroll.Maximum = Math.Max(0, _rows.Count - 1);
             var top = IndexOf(topKey);
             _scroll.Value = top >= 0 ? top : Math.Min(_scroll.Value, _scroll.Maximum);
@@ -137,7 +138,13 @@ namespace Supervertaler.PromptEditor.Grid
         // ---- measures, all from the font --------------------------------------
 
         private int Pad => Dpi.Scale(5);
-        private int Gutter => Dpi.Scale(14);
+        private bool _numbered;
+        private int _lastNumber;
+        private int LockSize => Font.Height * 2 / 3;
+        /// <summary>The cursor's bar, the row number and room for a padlock.</summary>
+        private int Gutter => !_numbered ? Dpi.Scale(14)
+            : Dpi.Scale(8) + LockSize + Dpi.Scale(4) + TextRenderer.MeasureText(Math.Max(100, _lastNumber).ToString(), Font, Size.Empty, TextFormatFlags.NoPadding).Width + Pad;
+        private int StatusWidth => _numbered ? TextRenderer.MeasureText("Reviewer 1 confirmed", Font).Width + Pad * 2 : 0;
         private int StateWidth => Math.Max(Dpi.Scale(130), TextRenderer.MeasureText("Changed in memoQ", Font).Width + Dpi.Scale(28));
         private int HeaderHeight => Font.Height + Pad * 2;
 
@@ -158,17 +165,16 @@ namespace Supervertaler.PromptEditor.Grid
             base.Dispose(disposing);
         }
 
-        /// <summary>The left edge and width of each text column: Source, In memoQ now, Staged, State.</summary>
+        /// <summary>The left edge and width of each column: Source, In memoQ now, Staged, State, memoQ status (no width without numbers).</summary>
         private int[] Columns(out int[] widths)
         {
             var inner = ClientSize.Width - ScrollWidth - Gutter;
             var state = StateWidth;
-            var text = Math.Max(Dpi.Scale(60), (inner - state) / 3);
-            var x = Gutter;
-            widths = new[] { text, text, text, Math.Max(state, inner - 3 * text) };
-            var lefts = new int[4];
-            for (var i = 0; i < 4; i++) { lefts[i] = x; x += widths[i]; }
-            return lefts;
+            var status = StatusWidth;
+            var text = Math.Max(Dpi.Scale(60), (inner - state - status) / 3);
+            widths = new[] { text, text, text, Math.Max(state, inner - status - 3 * text), status };
+            var g = Gutter;
+            return new[] { g, g + text, g + 2 * text + status, g + 3 * text + status, g + 2 * text };
         }
 
         private Laid Lay(GridRow row, int[] widths)
@@ -196,6 +202,8 @@ namespace Supervertaler.PromptEditor.Grid
         private static readonly Color Grid = Color.FromArgb(0xE3, 0xE6, 0xEB);
         private static readonly Color HeaderBack = Color.FromArgb(0xF3, 0xF5, 0xF8);
         private static readonly Color ActiveBack = Color.FromArgb(0xFF, 0xF6, 0xD8);
+        private static readonly Color LockedBack = Color.FromArgb(0xEE, 0xEE, 0xEE);
+        private static readonly Color LockColour = Color.FromArgb(0x5F, 0x63, 0x68);
         private static readonly Color SelectedBack = Color.FromArgb(0xDC, 0xEA, 0xFB);
         private static readonly Color TagBack = Color.FromArgb(0xEC, 0xE6, 0xF5);
         private static readonly Color TagText = Color.FromArgb(0x5A, 0x3E, 0x8A);
@@ -244,8 +252,8 @@ namespace Supervertaler.PromptEditor.Grid
             // Header.
             var head = new Rectangle(0, 0, right, HeaderHeight);
             using (var b = new SolidBrush(HeaderBack)) g.FillRectangle(b, head);
-            string[] titles = { "Source", "In memoQ now", "Staged", "State" };
-            for (var c = 0; c < 4; c++)
+            string[] titles = { "Source", "In memoQ now", "Staged", "State", "memoQ status" };
+            for (var c = 0; c < (_numbered ? 5 : 4); c++)
                 TextRenderer.DrawText(g, titles[c], HeadFont, new Rectangle(lefts[c] + p, 0, widths[c] - 2 * p, head.Height),
                     SystemColors.ControlText, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
             using (var pen = new Pen(Grid)) g.DrawLine(pen, 0, head.Bottom - 1, right, head.Bottom - 1);
@@ -268,13 +276,22 @@ namespace Supervertaler.PromptEditor.Grid
                 _drawn.Add(new KeyValuePair<int, Rectangle>(i, r));
 
                 var selected = row.Key != null && row.Key == _selected;
-                var back = selected ? SelectedBack : row.Active ? ActiveBack : SystemColors.Window;
+                var back = selected ? SelectedBack : row.Active ? ActiveBack : row.Locked ? LockedBack : SystemColors.Window;
                 using (var b = new SolidBrush(back)) g.FillRectangle(b, r);
 
-                // The gutter: memoQ's cursor, and a bracket for a row joined from split paragraphs.
+                // The gutter: memoQ's cursor, its row number and a padlock.
                 if (row.Active)
                     using (var b = new SolidBrush(Ui.Accent))
                         g.FillRectangle(b, 0, y, Dpi.Scale(4), laid.Height);
+
+                if (row.Number > 0)
+                {
+                    TextRenderer.DrawText(g, row.Number.ToString(), Font, new Rectangle(0, y + p, lefts[0] - p, Font.Height), SystemColors.GrayText,
+                        TextFormatFlags.Right | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+                    if (row.Locked) DrawLock(g, Dpi.Scale(8), y + p + (Font.Height - LockSize) / 2, LockSize);
+                    TextRenderer.DrawText(g, row.Status, Font, new Rectangle(lefts[4] + p, y + p, widths[4] - 2 * p, Font.Height),
+                        _stale ? SystemColors.GrayText : fore, TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+                }
 
                 DrawText(g, laid.Source, lefts[0] + p, y + p, fore);
                 // One cell for all the rows of a paragraph whose text memoQ gives as one.
@@ -305,17 +322,17 @@ namespace Supervertaler.PromptEditor.Grid
                     if (i + 1 < _rows.Count && Continues(i + 1))
                     {
                         g.DrawLine(pen, 0, r.Bottom - 1, lefts[1], r.Bottom - 1);
-                        g.DrawLine(pen, lefts[2], r.Bottom - 1, right, r.Bottom - 1);
+                        g.DrawLine(pen, lefts[1] + widths[1], r.Bottom - 1, right, r.Bottom - 1);
                     }
                     else g.DrawLine(pen, 0, r.Bottom - 1, right, r.Bottom - 1);
-                    for (var c = 1; c < 4; c++) g.DrawLine(pen, lefts[c], y, lefts[c], r.Bottom - 1);
+                    for (var c = _numbered ? 0 : 1; c < 5; c++) g.DrawLine(pen, lefts[c], y, lefts[c], r.Bottom - 1);
                 }
                 if (selected && Focused) ControlPaint.DrawFocusRectangle(g, new Rectangle(r.X + 1, r.Y, r.Width - 2, r.Height - 1));
                 y += laid.Height;
             }
 
             using (var pen = new Pen(Grid))
-                for (var c = 1; c < 4; c++) g.DrawLine(pen, lefts[c], head.Top, lefts[c], head.Bottom - 1);
+                for (var c = _numbered ? 0 : 1; c < 5; c++) g.DrawLine(pen, lefts[c], head.Top, lefts[c], head.Bottom - 1);
 
             // How many rows fit, for Page Up and Page Down and the scroll bar's page.
             _scroll.LargeChange = Math.Max(1, _drawn.Count - 1);
@@ -324,6 +341,17 @@ namespace Supervertaler.PromptEditor.Grid
             // Every row on screen from the first: nothing to scroll, so no scroll bar.
             // Stable: hidden, the columns are wider and the rows no taller.
             FitScroll(_scroll.Value == 0 && _drawn.Count == _rows.Count && y <= ClientSize.Height);
+        }
+
+        /// <summary>A small padlock, drawn so it needs no icon font and scales with the text.</summary>
+        private static void DrawLock(Graphics g, int x, int y, int size)
+        {
+            var body = new Rectangle(x, y + size * 4 / 10, size, size - size * 4 / 10);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var pen = new Pen(LockColour, Math.Max(1f, size / 7f)))
+                g.DrawArc(pen, x + size * 0.2f, y + pen.Width / 2, size * 0.6f, size * 0.8f, 180, 180);
+            g.SmoothingMode = SmoothingMode.Default;
+            using (var b = new SolidBrush(LockColour)) g.FillRectangle(b, body);
         }
 
         /// <summary>Whether row <paramref name="i"/> has its memoQ text in the cell above: a later row of the same paragraph.</summary>
