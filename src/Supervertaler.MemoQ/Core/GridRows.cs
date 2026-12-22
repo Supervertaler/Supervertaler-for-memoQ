@@ -71,7 +71,11 @@ namespace Supervertaler.MemoQ.Core
 
                 // What memoQ has. A paragraph's target is not cut by row: one that
                 // holds several rows is shown once, on its first row that needs it.
-                if (row.State == Landed && item.TargetShared) row.InMemoQ = row.Staged;
+                if (row.State == Landed && item.TargetShared)
+                {
+                    row.InMemoQ = row.Staged;
+                    sharedPart = null; // the next row that needs the paragraph's text shows it again
+                }
                 else if (item.TargetShared && !item.TargetEmpty)
                 {
                     row.InMemoQShared = true;

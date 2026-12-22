@@ -73,7 +73,8 @@ namespace Supervertaler.PromptEditor
             _tabMiddlePrompt.Checked = !grid;
             _tabMiddleGrid.Checked = grid;
             _promptPane.Visible = !grid;
-            _grid.Visible = grid && _gridPopout == null;
+            // In its own window it always shows, whatever the middle column shows.
+            _grid.Visible = grid || _gridPopout != null;
             _gridAway.Visible = grid && _gridPopout != null;
 
             // Narrow, the middle column is one tab beside Chat: named after what it shows.
@@ -155,17 +156,21 @@ namespace Supervertaler.PromptEditor
         internal void PopOutGrid()
         {
             if (_gridPopout != null) return;
-            var parent = _grid.Parent;
-            parent.Controls.Remove(_grid);
-            _gridPopout = new GridPopout(() => PutGridBack(closeWindow: false));
+            var pop = new GridPopout(() => PutGridBack(closeWindow: false));
             var screen = Screen.FromControl(this).WorkingArea;
-            _gridPopout.Location = new Point(Math.Max(screen.Left, Right - _gridPopout.Width), Math.Max(screen.Top, Top + Dpi.Scale(40)));
-            _grid.Visible = true;
+            pop.Location = new Point(Math.Max(screen.Left, Right - pop.Width), Math.Max(screen.Top, Top + Dpi.Scale(40)));
+            MoveGridTo(pop);
+            pop.Show(this);
+        }
+
+        /// <summary>Pop out without showing the window, so a test can do it unseen.</summary>
+        internal void MoveGridTo(GridPopout pop)
+        {
+            _grid.Parent.Controls.Remove(_grid);
+            _gridPopout = pop;
             _grid.PoppedOut = true;
-            _gridPopout.Controls.Add(_grid);
-            _gridPopout.Show(this);
+            pop.Controls.Add(_grid);
             ShowGrid(false);
-            FeedGrid();
         }
 
         internal void PutGridBack(bool closeWindow)
@@ -176,8 +181,8 @@ namespace Supervertaler.PromptEditor
             _gridPopout = null;
             _grid.PoppedOut = false;
             _promptPane.Parent.Controls.Add(_grid);
-            _grid.SendToBack();
-            _promptPane.SendToBack();
+            // The strip docks first only while it is last; else the grid's top goes under it.
+            _middleTabs.SendToBack();
             if (closeWindow) pop.Close();
             ShowGrid(true);
         }

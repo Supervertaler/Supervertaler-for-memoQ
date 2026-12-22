@@ -588,7 +588,7 @@ Each step ships on its own and is useful alone; later steps build on earlier one
      Nothing staged. Every staged row is in exactly one count of the top line.
    - A paragraph of several rows has one target in the live view: a row that
      landed shows its own text, the paragraph's first other row shows the whole
-     target in grey, the rows after it say it is in the row above.
+     target, and the rows after it share that cell (no line between them).
    - Full wrap, equal columns, no scroll bar when everything fits; narrow, the
      window's Prompt tab is called Grid while the middle column shows it.
 
@@ -655,3 +655,36 @@ What changes here:
 
 For step 2 of the build plan: prefer COM UI Automation with control IDs, falling back
 to shortcuts and position clicks only where IDs are missing.
+
+## memoQ's real rows (REA, 22 December 2026, memoQ 12.7.22)
+
+Michael's live test showed that the live view is the wrong source for a grid: it
+gives paragraphs, so a longer document has rows memoQ does not have, no numbers, no
+locks and no statuses. memoQ holds the real rows in two places.
+
+**On disk:** `DocumentData.sdf` in the project folder (SQL Server Compact 3.5), table
+`DocumentData` (DocumentId, Seq, RowData; blocks of 60 rows). memoQ holds it exclusively
+while the project is open, so another process cannot read it then. Useful for tests:
+a closed scratch project read with memoQ's own `TranslationRowImpl(ByteBuffer)` gave
+12 and 834 rows, memoQ's own counts, with row 12 locked and the first rows' text and
+statuses as memoQ showed them.
+
+**In memory, the route to use:** the plugin runs in memoQ's process, where the open
+document is a public type. `TranslationControl` (MemoQ.Translation.GUI.dll, a WinForms
+control) has `Document` and `ActiveRowIndex`; `TranslationDocument` has `DocumentGuid`,
+`AllRowCount`, `GetRowNoFilterSort(int)` and `GetRowBySegmentId(Guid, out int)`; a
+`TranslationRow` has `RowID`, `Source`, `Target` and `Decoration` (`Locked`,
+`TranslationState`, `MatchRate`, comments). All public. States: NotStarted 0,
+PreTranslated 1000, PartiallyEdited 2000, ManuallyConfirmed 3000, Reviewer1Confirmed
+3200, AssembledFromFragments 4000, Proofread 5000, MachineTranslated 6000, Rejected 7000.
+
+Not yet proven: finding the control from inside the running memoQ; that `RowID` is the
+segment id memoQ sends with a translation request (expected, to be checked); the cost
+of a refresh at 5,000 rows. Rules for the build:
+
+- Read only. Never call anything that changes a row: that is memoQ's undo, TM and
+  sync machinery, and none of it is meant for plugins.
+- Read on memoQ's UI thread, in short slices, never while a send is running.
+- This is not a documented interface. Look the members up once by reflection; if any
+  is missing, fall back to the live view and say so in the grid and the log.
+- A view (`IsView`) can hold rows of several documents; test one.

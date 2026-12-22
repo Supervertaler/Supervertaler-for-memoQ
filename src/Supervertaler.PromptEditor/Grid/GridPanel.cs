@@ -277,10 +277,15 @@ namespace Supervertaler.PromptEditor.Grid
                         g.FillRectangle(b, 0, y, Dpi.Scale(4), laid.Height);
 
                 DrawText(g, laid.Source, lefts[0] + p, y + p, fore);
-                if (row.InMemoQShared && string.IsNullOrEmpty(row.InMemoQ))
-                    TextRenderer.DrawText(g, SharedAbove, Font, new Point(lefts[1] + p, y + p), SystemColors.GrayText,
-                        TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
-                else DrawText(g, laid.InMemoQ, lefts[1] + p, y + p, row.InMemoQShared ? SystemColors.GrayText : fore);
+                // One cell for all the rows of a paragraph whose text memoQ gives as one.
+                // Scrolled to the middle of it, the text is shown on the top row, as far as it fits.
+                if (!Continues(i)) DrawText(g, laid.InMemoQ, lefts[1] + p, y + p, fore);
+                else if (i == _scroll.Value)
+                {
+                    var first = i;
+                    while (first > 0 && Continues(first)) first--;
+                    DrawText(g, Lay(_rows[first], widths).InMemoQ, lefts[1] + p, y + p, fore, r.Bottom);
+                }
                 DrawText(g, laid.Staged, lefts[2] + p, y + p, row.Staged == null ? SystemColors.GrayText : fore);
 
                 // State: a dot in its colour, its name, and the reason below.
@@ -297,7 +302,12 @@ namespace Supervertaler.PromptEditor.Grid
 
                 using (var pen = new Pen(Grid))
                 {
-                    g.DrawLine(pen, 0, r.Bottom - 1, right, r.Bottom - 1);
+                    if (i + 1 < _rows.Count && Continues(i + 1))
+                    {
+                        g.DrawLine(pen, 0, r.Bottom - 1, lefts[1], r.Bottom - 1);
+                        g.DrawLine(pen, lefts[2], r.Bottom - 1, right, r.Bottom - 1);
+                    }
+                    else g.DrawLine(pen, 0, r.Bottom - 1, right, r.Bottom - 1);
                     for (var c = 1; c < 4; c++) g.DrawLine(pen, lefts[c], y, lefts[c], r.Bottom - 1);
                 }
                 if (selected && Focused) ControlPaint.DrawFocusRectangle(g, new Rectangle(r.X + 1, r.Y, r.Width - 2, r.Height - 1));
@@ -316,7 +326,8 @@ namespace Supervertaler.PromptEditor.Grid
             FitScroll(_scroll.Value == 0 && _drawn.Count == _rows.Count && y <= ClientSize.Height);
         }
 
-        internal const string SharedAbove = "(in the row above: memoQ's text for this paragraph is one)";
+        /// <summary>Whether row <paramref name="i"/> has its memoQ text in the cell above: a later row of the same paragraph.</summary>
+        internal bool Continues(int i) => _rows[i].InMemoQShared && string.IsNullOrEmpty(_rows[i].InMemoQ);
 
         private void FitScroll(bool allFit)
         {
@@ -329,14 +340,14 @@ namespace Supervertaler.PromptEditor.Grid
 
         internal bool ScrollBarShown => _scrollShown;
 
-        private void DrawText(Graphics g, GridText t, int x, int y, Color fore)
+        private void DrawText(Graphics g, GridText t, int x, int y, Color fore, int bottom = int.MaxValue)
         {
             const TextFormatFlags flags = TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine;
             foreach (var piece in t.Pieces)
             {
                 var b = piece.Bounds;
                 b.Offset(x, y);
-                if (b.Top > ClientSize.Height) break;
+                if (b.Top > ClientSize.Height || b.Bottom > bottom) break;
                 if (!piece.Tag) { TextRenderer.DrawText(g, piece.Text, Font, b.Location, fore, flags); continue; }
 
                 var chip = new Rectangle(b.X, b.Y + Dpi.Scale(2), b.Width, b.Height - Dpi.Scale(4));

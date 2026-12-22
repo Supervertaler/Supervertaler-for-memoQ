@@ -216,6 +216,14 @@ $rows = @($g.rows)
 Check 'two rows from one paragraph' ($rows.Count -eq 2) ($g | ConvertTo-Json -Compress -Depth 4)
 Check 'the first landed: shows its own text' ($rows[0].state -eq 'landed' -and $rows[0].inMemoQ -eq 'Eerste zin hier.' -and -not $rows[0].shared) ($rows[0] | ConvertTo-Json -Compress)
 Check 'the second waiting: memoQ''s text is the paragraph''s, marked shared' ($rows[1].state -eq 'waiting' -and $rows[1].shared -and $rows[1].inMemoQ -eq 'Eerste zin hier. Iets anders.') ($rows[1] | ConvertTo-Json -Compress)
+Upsert @(Part 'mQ-default-v-2' 'Third one here. First sentence here. Second sentence here.' 'Derde zin. Eerste zin hier. Iets anders.')
+Request @(@((Id 3), 'Third one here.'), @((Id 4), 'First sentence here.'), @((Id 5), 'Second sentence here.'))
+$three = @(RowOf (GridOf) 'mQ-default-v-2')
+Check 'a landed row between two others: the paragraph''s text is shown again after it, not left blank' ($three.Count -eq 3 -and $three[1].state -eq 'landed' -and $three[2].shared -and $three[2].inMemoQ -like 'Derde zin.*') ($three | ConvertTo-Json -Compress)
+# Back to the one paragraph the checks below count on.
+ClearLive; ToolConnected $true
+Upsert @(Part 'mQ-default-v-1' $p 'Eerste zin hier. Iets anders.')
+CursorIn 'mQ-default-v-1' 22
 Check 'go to aims at the sentence: its place in the paragraph' ($rows[1].start -eq 21 -and $rows[1].length -gt 0)
 Check 'the cursor at character 22: the second row is active' ($g.activeKey -eq $rows[1].key)
 
@@ -380,14 +388,23 @@ try {
     $pop = [Activator]::CreateInstance($editor.GetType('Supervertaler.PromptEditor.Grid.GridPopout'),
         [object[]]@([Action] { $mt.GetMethod('PutGridBack', $Inst).Invoke($main, @($false)) | Out-Null }))
     Make $pop
-    $view.Parent.Controls.Remove($view)
-    $mt.GetField('_gridPopout', $Inst).SetValue($main, $pop)
-    $pop.Controls.Add($view)
+    $getState = [Windows.Forms.Control].GetMethods($Inst) | Where-Object { $_.Name -eq 'GetState' -and $_.GetParameters().Count -eq 1 } | Select-Object -First 1
+    function Shown($c) { return [bool]$getState.Invoke($c, @(2)) }   # its own visible flag: Visible is false in an unshown window
+    $strip = $mt.GetField('_middleTabs', $Inst).GetValue($main)
+    Check 'the grid starts below the Prompt/Grid strip' ($view.Top -ge $strip.Bottom) "grid $($view.Top), strip $($strip.Bottom)"
+    $mt.GetMethod('MoveGridTo', $Inst).Invoke($main, @($pop)) | Out-Null
+    $pop.PerformLayout()
+    Check 'popped out: the grid shows in its window, and fills it' ((Shown $view) -and $view.Parent -eq $pop -and $view.Height -eq $pop.ClientSize.Height) "shown $(Shown $view), height $($view.Height) of $($pop.ClientSize.Height)"
+    $mt.GetMethod('ShowGrid', $Inst).Invoke($main, @($true)) | Out-Null
+    $mt.GetMethod('ShowGrid', $Inst).Invoke($main, @($false)) | Out-Null
+    Check 'the middle column switched while it is out: it still shows' (Shown $view)
     $queued = Snap 'Live' (Rows 7) $null 'doc-b'
     $main.BeginInvoke([Action] { $mt.GetMethod('ApplyGrid', $Inst).Invoke($main, @($queued)) | Out-Null }) | Out-Null
     $pop.Close(); $pop.Dispose()
     [Windows.Forms.Application]::DoEvents()
     Check 'pop-out closed during a refresh: the grid is back in the window, alive, with the new rows' (-not $view.IsDisposed -and $view.FindForm() -eq $main -and @($grid.Rows).Count -eq 7)
+    $main.PerformLayout(); $view.Parent.PerformLayout()
+    Check 'put back: shown, and still below the strip, so Pop out is not cut off' ((Shown $view) -and $view.Top -ge $strip.Bottom) "grid $($view.Top), strip $($strip.Bottom)"
 
     Write-Host '--- the counts add up'
     $all = [Activator]::CreateInstance([Collections.Generic.List`1].MakeGenericType($rowT))
