@@ -19,7 +19,7 @@
 
 Add-Type -TypeDefinition @'
 using System; using System.Runtime.InteropServices;
-public static class GridTestNative { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }
+public static class GridTestNative { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int how); }
 '@
 [void][GridTestNative]::SetProcessDPIAware()
 Add-Type -AssemblyName System.Windows.Forms
@@ -355,6 +355,38 @@ try {
     $mt.GetMethod('ShowGrid', $Inst).Invoke($main, @($true)) | Out-Null
     $f.Dispose()   # the window tests below feed it by hand
 
+    # A window opened as the user opens it: a hidden pane gets its window handle
+    # only when it is first shown, and WinForms then re-sorts it, which put the
+    # grid under the strip. $main, whose handles are all made at once, never did.
+    # Off screen and not activated.
+    $real = [Activator]::CreateInstance($mt, [object[]]@($null))
+    try {
+        $real.StartPosition = [Windows.Forms.FormStartPosition]::Manual; $real.ShowInTaskbar = $false
+        $real.Location = New-Object Drawing.Point(-32000, -32000)
+        [GridTestNative]::ShowWindow($real.Handle, 4) | Out-Null
+        [Windows.Forms.Application]::DoEvents()
+        $real.Location = New-Object Drawing.Point(-32000, -32000)
+        $realStrip = $mt.GetField('_middleTabs', $Inst).GetValue($real); $realView = $mt.GetProperty('GridViewForTests', $Inst).GetValue($real)
+        function Below($c) { return $c.RectangleToScreen($c.ClientRectangle).Top -ge $realStrip.RectangleToScreen($realStrip.ClientRectangle).Bottom }
+        foreach ($turn in 'first', 'second') {
+            $mt.GetMethod('ShowGrid', $Inst).Invoke($real, @($true)) | Out-Null; [Windows.Forms.Application]::DoEvents()
+            Check "a window really opened, Grid clicked a $turn time: Pop out is not under the strip" ($realView.IsHandleCreated -and (Below $realView)) "grid $($realView.Top), strip $($realStrip.Bottom)"
+            $mt.GetMethod('ShowGrid', $Inst).Invoke($real, @($false)) | Out-Null; [Windows.Forms.Application]::DoEvents()
+            # Narrow and wide again: the chat column collapses and comes back.
+            foreach ($width in 700, 1700) { $real.Width = $width; [Windows.Forms.Application]::DoEvents() }
+            Check "  and the prompt, shown again a $turn time" (Below ($mt.GetField('_promptPane', $Inst).GetValue($real)))
+        }
+        $mt.GetMethod('ShowGrid', $Inst).Invoke($real, @($true)) | Out-Null
+        $rb = $viewT.GetField('_banner', $Inst).GetValue($realView); $rg = $viewT.GetField('Grid').GetValue($realView)
+        $low = [Activator]::CreateInstance($snapT); $snapT.GetField('Seq').SetValue($low, [long]999999); $snapT.GetField('Link').SetValue($low, [Enum]::Parse($linkT, 'Live'))
+        $snapT.GetField('Document').SetValue($low, 'd.docx'); $snapT.GetField('DocumentKey').SetValue($low, 'd'); $snapT.GetField('Rows').SetValue($low, (Rows 3)); $snapT.GetField('Paragraphs').SetValue($low, $true)
+        $mt.GetMethod('ApplyGrid', $Inst).Invoke($real, @($low)) | Out-Null; [Windows.Forms.Application]::DoEvents()
+        Check 'the line about paragraphs, when it appears: between the title and the rows, covering neither' ($rb.Visible -and $rg.Top -ge $rb.Bottom -and $rb.Top -gt 0) "banner $($rb.Top)-$($rb.Bottom), rows from $($rg.Top)"
+    }
+    finally { $real.Close(); $real.Dispose() }
+    # Pumping messages may have let $main's own feed answer: start its count afresh.
+    $mt.GetField('_gridSeq', $Inst).SetValue($main, [long]0)
+
     # Three rows: at 250% a row of two lines is 104 px and the grid 479 px
     # (measured 21 December 2026, the laptop screen alone), so six did not fit.
     Apply (Snap 'Live' (Rows 3) 'd-3')
@@ -391,7 +423,8 @@ try {
     $getState = [Windows.Forms.Control].GetMethods($Inst) | Where-Object { $_.Name -eq 'GetState' -and $_.GetParameters().Count -eq 1 } | Select-Object -First 1
     function Shown($c) { return [bool]$getState.Invoke($c, @(2)) }   # its own visible flag: Visible is false in an unshown window
     $strip = $mt.GetField('_middleTabs', $Inst).GetValue($main)
-    Check 'the grid starts below the Prompt/Grid strip' ($view.Top -ge $strip.Bottom) "grid $($view.Top), strip $($strip.Bottom)"
+    function UnderStrip($c, $s) { return $c.RectangleToScreen($c.ClientRectangle).Top -ge $s.RectangleToScreen($s.ClientRectangle).Bottom }
+    Check 'the grid starts below the Prompt/Grid strip' ((UnderStrip $view $strip)) "grid $($view.Top), strip $($strip.Bottom)"
     $mt.GetMethod('MoveGridTo', $Inst).Invoke($main, @($pop)) | Out-Null
     $pop.PerformLayout()
     Check 'popped out: the grid shows in its window, and fills it' ((Shown $view) -and $view.Parent -eq $pop -and $view.Height -eq $pop.ClientSize.Height) "shown $(Shown $view), height $($view.Height) of $($pop.ClientSize.Height)"
@@ -404,7 +437,7 @@ try {
     [Windows.Forms.Application]::DoEvents()
     Check 'pop-out closed during a refresh: the grid is back in the window, alive, with the new rows' (-not $view.IsDisposed -and $view.FindForm() -eq $main -and @($grid.Rows).Count -eq 7)
     $main.PerformLayout(); $view.Parent.PerformLayout()
-    Check 'put back: shown, and still below the strip, so Pop out is not cut off' ((Shown $view) -and $view.Top -ge $strip.Bottom) "grid $($view.Top), strip $($strip.Bottom)"
+    Check 'put back: shown, and still below the strip, so Pop out is not cut off' ((Shown $view) -and (UnderStrip $view $strip)) "grid $($view.Top), strip $($strip.Bottom)"
 
     Write-Host '--- memoQ''s statuses, and the line saying only paragraphs are known'
     $st = { param($a, $b) $feedT.GetMethod('StatusText', $Static).Invoke($null, @([int]$a, [int]$b)) }

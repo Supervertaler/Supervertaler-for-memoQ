@@ -60,9 +60,16 @@ namespace Supervertaler.PromptEditor
             _middleTabs.Items.Add(_tabMiddlePrompt);
             _middleTabs.Items.Add(_tabMiddleGrid);
 
-            host.Controls.Add(promptPane);
-            host.Controls.Add(_grid);
-            host.Controls.Add(_gridAway);
+            // What is shown and hidden sits in a panel of its own. WinForms can
+            // re-sort a pane when it is first shown, and docking goes by that
+            // order: beside the strip, the grid went under it and lost its title
+            // line and Pop out. The strip and this panel are never hidden.
+            var panes = new Panel { Dock = DockStyle.Fill };
+            panes.Controls.Add(promptPane);
+            panes.Controls.Add(_grid);
+            panes.Controls.Add(_gridAway);
+
+            host.Controls.Add(panes);
             host.Controls.Add(_middleTabs);
             return host;
         }
@@ -182,8 +189,6 @@ namespace Supervertaler.PromptEditor
             _gridPopout = null;
             _grid.PoppedOut = false;
             _promptPane.Parent.Controls.Add(_grid);
-            // The strip docks first only while it is last; else the grid's top goes under it.
-            _middleTabs.SendToBack();
             if (closeWindow) pop.Close();
             ShowGrid(true);
         }
