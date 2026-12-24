@@ -102,7 +102,7 @@ def main() -> int:
 
     if not ICON.exists():
         subprocess.run(
-            ["powershell.exe", "-NoProfile", "-File", str(MAKE_ICON)],
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(MAKE_ICON)],
             check=True,
         )
 

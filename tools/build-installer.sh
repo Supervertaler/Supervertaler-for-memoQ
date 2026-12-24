@@ -54,7 +54,7 @@ echo "version: $VERSION"
 # --- the wizard images ------------------------------------------------------
 # Generated from the product's own mark rather than committed, so there is one
 # source of truth for it and no bitmap to go stale when the icon changes.
-powershell.exe -NoProfile -File "$(cygpath -w "$ROOT/tools/make-wizard-images.ps1")"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$ROOT/tools/make-wizard-images.ps1")"
 
 # --- SQLite, for memoQ versions that do not ship it ------------------------
 # Supervertaler's termbases use Microsoft.Data.Sqlite, which memoQ 12 ships and
