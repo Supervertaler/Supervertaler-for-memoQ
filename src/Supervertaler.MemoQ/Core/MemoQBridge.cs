@@ -1106,7 +1106,7 @@ namespace Supervertaler.MemoQ.Core
                         ? key.Problem + " AutoPrompt uses the plugin's provider and key."
                         : "No API key is configured in memoQ's Supervertaler settings. "
                           + "AutoPrompt uses the plugin's provider and key; set them under "
-                          + "Resource console > MT settings > Supervertaler > Configure plugin."
+                          + "Resource console > MT settings: edit your MT profile and click the gear icon beside Supervertaler."
                 }));
                 return;
             }

@@ -8,6 +8,17 @@ any release tooling that buckets on these headings works for both.
 
 ## [Unreleased]
 
+## [0.1.35] – 2026-12-24
+
+### Changed
+
+- **The installer's last page explains how to switch on translation in full.** It said to tick Supervertaler under Options, Default resources, MT settings, but that list holds memoQ's MT profiles, so a new user found nothing there to tick. The page now says to select or create a profile, tick Supervertaler on its Services tab and click the gear icon to enter an API key.
+- **The installer's last page now mentions memoQ's question about unsigned plugins.** memoQ may ask at start-up whether to load them, with No preselected; after a No, Supervertaler is missing from memoQ's options without any explanation. The page now says to click Yes.
+
+### Fixed
+
+- ★ **The installer finds memoQ whatever its folder is called.** It only recognised folders named like `memoQ-12`, and skipped one named `memoQ-12-7-22` without saying so; with an older memoQ beside it, Supervertaler went into that one only. The installer now reads the version from memoQ itself, installs into every memoQ from 11 up under `C:\Program Files\memoQ`, and lists the folders before you click Install.
+
 ## [0.1.34] – 2026-12-01
 
 ### Added
