@@ -110,8 +110,9 @@ memoQ may warn once that the plugin is unsigned.
 
 Then:
 
-- **MT engine** – Resource console → MT settings → edit → Services → enable
-  *Supervertaler* → **Configure plugin** for provider, model, API key and prompt.
+- **MT engine** – Options → Default resources → MT settings: select an MT profile,
+  or **Create new** → **Edit** → *Services* tab → tick *Supervertaler* → its gear
+  icon for provider, model, API key and prompt. Then tick the profile in the list.
   To have it learn from confirmations, also set it under
   Settings → **Self-learning MT**. API keys live in
   `C:\Users\<you>\Supervertaler\settings\api-keys.json`, shared with

@@ -92,8 +92,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 ; shortcut - when what actually has to happen next is switching the plugin on
 ; INSIDE memoQ. Installing alone does nothing visible, which is the classic way
 ; a new user concludes a plugin is broken.
-ReadyLabel2a=Supervertaler will be installed into the add-ins folder of every memoQ on this computer, from memoQ 11 up.%n%nmemoQ must be closed. After installing you will need to switch Supervertaler on inside memoQ, which takes a minute and is explained at the end.
-FinishedLabel=Supervertaler is installed, but memoQ does not use it yet.%n%nStart memoQ. If it asks whether to load unsigned plugins, click Yes. No is preselected, and with No, Supervertaler does not appear in memoQ. Then:%n%n    1.  Options, Terminology plugins: tick "Perform terminology plugin lookups while working in the translation grid", find Supervertaler terms and tick Enable plugin.%n%n    2.  Options, Default resources, MT settings: tick Supervertaler and say Yes to all languages. Every new project then uses it. For a project you already have open, choose it under Project home, Settings, MT settings instead.%n%nThen restart memoQ once. The full instructions are at docs.supervertaler.com/memoq.
+ReadyLabel2a=Supervertaler will be installed into the add-ins folder of each memoQ listed below.%n%nmemoQ must be closed. After installing you will need to switch Supervertaler on inside memoQ, which takes a minute and is explained at the end.
+FinishedLabel=Supervertaler is installed, but memoQ does not use it yet.%n%nStart memoQ. If it asks whether to load unsigned plugins, click Yes. No is preselected, and with No, Supervertaler does not appear in memoQ. Then:%n%n    1.  Options, Terminology plugins: tick "Perform terminology plugin lookups while working in the translation grid", find Supervertaler terms and tick Enable plugin.%n%n    2.  Options, Default resources, MT settings (the MT icon): select your MT profile, or click Create new to make one, then click Edit. On the Services tab, tick Supervertaler and click its gear icon to choose an AI model and enter your API key. Click OK, then tick the profile in the list.%n%nThen restart memoQ once. The full instructions, with the recommended settings, are at docs.supervertaler.com/memoq.
 
 [Files]
 ; Into the Addins folder of EVERY memoQ from 11 up that is on the computer, not
@@ -174,35 +174,40 @@ var
   MemoQDirs: array of String;
   MemoQDir: String;
 
+{ Every folder under Program Files\memoQ that holds a memoQ.exe, whatever the
+  folder is called. The version is read from memoQ.exe, never from the folder
+  name: memoQ also installs into names like "memoQ-12-7-22", and reading the
+  name as one number skipped that folder without a word and put Supervertaler
+  into an older memoQ beside it (2026-12-24). }
 procedure FindAllMemoQ();
 var
-  Base, Name: String;
+  Base, Dir, S: String;
   Rec: TFindRec;
-  Nums: array of Integer;
-  Num, I, J, T: Integer;
-  S: String;
+  Versions: array of Int64;
+  Version, T: Int64;
+  Major, Minor, Revision, Build: Word;
+  Count, I, J: Integer;
 begin
   SetArrayLength(MemoQDirs, 0);
-  SetArrayLength(Nums, 0);
+  Count := 0;
   Base := ExpandConstant('{commonpf}') + '\memoQ';
-  if not DirExists(Base) then Exit;
 
-  if FindFirst(Base + '\memoQ-*', Rec) then
+  if FindFirst(Base + '\*', Rec) then
   begin
     try
       repeat
-        Name := Rec.Name;
-        if (Rec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+        Dir := Base + '\' + Rec.Name;
+        if ((Rec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and (Rec.Name <> '.') and (Rec.Name <> '..')
+           and GetPackedVersion(Dir + '\memoQ.exe', Version) then
         begin
-          { "memoQ-12" -> 12. A folder whose name carries no number comes
-            back as -1 and is skipped rather than guessed at. }
-          Num := StrToIntDef(Copy(Name, 7, Length(Name)), -1);
-          if (Num >= OldestMemoQ) and FileExists(Base + '\' + Name + '\memoQ.exe') then
+          UnpackVersionComponents(Version, Major, Minor, Revision, Build);
+          if Major >= OldestMemoQ then
           begin
-            SetArrayLength(MemoQDirs, GetArrayLength(MemoQDirs) + 1);
-            SetArrayLength(Nums, GetArrayLength(Nums) + 1);
-            MemoQDirs[GetArrayLength(MemoQDirs) - 1] := Base + '\' + Name;
-            Nums[GetArrayLength(Nums) - 1] := Num;
+            Count := Count + 1;
+            SetArrayLength(MemoQDirs, Count);
+            SetArrayLength(Versions, Count);
+            MemoQDirs[Count - 1] := Dir;
+            Versions[Count - 1] := Version;
           end;
         end;
       until not FindNext(Rec);
@@ -212,18 +217,31 @@ begin
   end;
 
   { Newest first. A handful of entries, so a plain exchange sort. }
-  for I := 0 to GetArrayLength(Nums) - 2 do
-    for J := I + 1 to GetArrayLength(Nums) - 1 do
-      if Nums[J] > Nums[I] then
+  for I := 0 to Count - 2 do
+    for J := I + 1 to Count - 1 do
+      if ComparePackedVersion(Versions[J], Versions[I]) > 0 then
       begin
-        T := Nums[I]; Nums[I] := Nums[J]; Nums[J] := T;
+        T := Versions[I]; Versions[I] := Versions[J]; Versions[J] := T;
         S := MemoQDirs[I]; MemoQDirs[I] := MemoQDirs[J]; MemoQDirs[J] := S;
       end;
 
   { More memoQs than slots: the newest ones get Supervertaler. }
-  if GetArrayLength(MemoQDirs) > MaxSlots then SetArrayLength(MemoQDirs, MaxSlots);
+  if Count > MaxSlots then SetArrayLength(MemoQDirs, MaxSlots);
 
-  if GetArrayLength(MemoQDirs) > 0 then MemoQDir := MemoQDirs[0] else MemoQDir := '';
+  if Count > 0 then MemoQDir := MemoQDirs[0] else MemoQDir := '';
+end;
+
+{ The Ready page names the folders, so a user whose memoQ is missing from the
+  list sees it before installing rather than wondering afterwards. }
+function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
+  MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
+var
+  I: Integer;
+begin
+  Result := 'Supervertaler will be installed into:';
+  for I := 0 to GetArrayLength(MemoQDirs) - 1 do
+    Result := Result + NewLine + Space + MemoQDirs[I];
+  if MemoTasksInfo <> '' then Result := Result + NewLine + NewLine + MemoTasksInfo;
 end;
 
 function HasSlot(Slot: Integer): Boolean;
