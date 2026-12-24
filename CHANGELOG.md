@@ -23,8 +23,6 @@ any release tooling that buckets on these headings works for both.
 
 ### Changed
 
-- **The installer's last page explains how to switch on translation in full.** It said to tick Supervertaler under Options, Default resources, MT settings, but that list holds memoQ's MT profiles, so a new user found nothing there to tick. The page now says to select or create a profile, tick Supervertaler on its Services tab and click the gear icon for its settings.
-- **The installer's last page now mentions memoQ's question about unsigned plugins.** memoQ may ask at start-up whether to load them, with No preselected; after a No, Supervertaler is missing from memoQ's options without any explanation. The page now says to click Yes.
 - **Claude Opus 5.6 and Claude Sonnet 5.6 replace Opus 5.5 and Sonnet 5.5 in the model lists.** Same prices: $4/$20 and $2/$10 per million tokens. If you chose a 5.5 model, it stays chosen and keeps working; pick 5.6 from the list to switch. Anthropic keeps what you send to Opus 5.6 for 30 days, unless your organisation has agreed otherwise with Anthropic.
 - ★ **Newer AI models.** OpenAI: **GPT-6.3 Astra** and **GPT-6.2 Sol**, now the recommended OpenAI model, replace GPT-6 Astra and GPT-6.1 Sol in the list; a model you chose earlier still works. Google: **Gemini 4 Carbon** replaces Gemini 4 Argon. The price shown for Gemini 3.8 Flash now says it rises on 1 January 2027.
 - **A model its provider has shut down is moved on by itself**, so a saved setting does not turn into an error: Gemini 4 Argon to Gemini 4 Carbon (same price), Gemini 2.5 Pro to Gemini 3.8 Flash, Gemini 2.5 Flash to Gemini 3.5 Flash-Lite, GPT-5 to GPT-6.2 Sol, GPT-5 Mini to GPT-6.1 Terra, GPT-4.1 and GPT-4o (and their Mini versions) to GPT-6 Luna, and Claude Sonnet 4.5 and Opus 4.5 to Sonnet 5.6 and Opus 5.6. Models on Ollama or an OpenAI-compatible server are never renamed, since there the name is your own server's.
@@ -34,7 +32,6 @@ any release tooling that buckets on these headings works for both.
 
 ### Fixed
 
-- ★ **The installer finds memoQ whatever its folder is called.** It only recognised folders named like `memoQ-12`, and skipped one named `memoQ-12-7-22` without saying so; with an older memoQ beside it, Supervertaler went into that one only. The installer now reads the version from memoQ itself, installs into every memoQ from 11 up under `C:\Program Files\memoQ`, and lists the folders before you click Install.
 - **A term now matches across a soft return, a tab or a double space.** A term stored as "self-driving vehicle" was not found when a soft return, a tab or two spaces stood between the words, so memoQ did not highlight it and the model was not told it. memoQ turns a soft return or tab in a Word file into a tag; a tag between two words now counts as a space, while bold or other formatting tags inside a term do not split it. Adding a term that an older entry has with a line break in it is now refused as a duplicate.
 - ★ **Staged translations keep each row's own tags (Claude Desktop and ChatGPT over MCP).** Two rows with the same words and different tags, such as a table-of-contents entry and the heading it points at, used to share one staged translation, so one of them arrived with every tag and its "&" removed. Each row now gets the translation staged for it, in its own tags. A translation written for a row with other tags is rebuilt in the row's own tags where that can be done; where it cannot, nothing is written to that row and memoQ shows the reason under the grid.
 - **The assistant sees each row's real tags, sentence by sentence.** `get_segments` showed a row the tags of another row with the same words, and showed none for a paragraph that memoQ splits into several rows. Each row now shows its own, a split paragraph lists its sentences with their tags, and `view: "requests"` reaches what memoQ sent in translation requests while the live view is connected.
@@ -45,6 +42,17 @@ any release tooling that buckets on these headings works for both.
 - **No double space at the end of a staged translation that ends inside a tag.** A space just before a closing tag at the end of the target, as in `<b>Donaties </b>`, is now removed when the translation is staged, like any other trailing space.
 - **The MCP server's SuperMemory tool reads the project's own notes.** It looked them up under the memoQ client's name instead of the project's, so a project's notes in the bank never reached Claude or ChatGPT through it.
 - **A prompt you saved from a built-in one is edited in place again.** A prompt file still marked as built-in but with a name that is not one of Supervertaler's own prompts (for example a copy made with Supervertaler for Trados's **Clone** before version 213) was treated as built in, so each save in the editor made yet another copy. Only Supervertaler's own prompts are treated as built in now; your copies save like any other prompt.
+
+## [0.1.35] – 2026-12-24
+
+### Changed
+
+- **The installer's last page explains how to switch on translation in full.** It said to tick Supervertaler under Options, Default resources, MT settings, but that list holds memoQ's MT profiles, so a new user found nothing there to tick. The page now says to select or create a profile, tick Supervertaler on its Services tab and click the gear icon to enter an API key.
+- **The installer's last page now mentions memoQ's question about unsigned plugins.** memoQ may ask at start-up whether to load them, with No preselected; after a No, Supervertaler is missing from memoQ's options without any explanation. The page now says to click Yes.
+
+### Fixed
+
+- ★ **The installer finds memoQ whatever its folder is called.** It only recognised folders named like `memoQ-12`, and skipped one named `memoQ-12-7-22` without saying so; with an older memoQ beside it, Supervertaler went into that one only. The installer now reads the version from memoQ itself, installs into every memoQ from 11 up under `C:\Program Files\memoQ`, and lists the folders before you click Install.
 
 ## [0.1.34] – 2026-12-01
 
