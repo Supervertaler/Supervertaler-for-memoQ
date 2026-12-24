@@ -23,6 +23,7 @@ any release tooling that buckets on these headings works for both.
 
 ### Changed
 
+- **The installer's last page now mentions memoQ's question about unsigned plugins.** memoQ may ask at start-up whether to load them, with No preselected; after a No, Supervertaler is missing from memoQ's options without any explanation. The page now says to click Yes.
 - **Claude Opus 5.6 and Claude Sonnet 5.6 replace Opus 5.5 and Sonnet 5.5 in the model lists.** Same prices: $4/$20 and $2/$10 per million tokens. If you chose a 5.5 model, it stays chosen and keeps working; pick 5.6 from the list to switch. Anthropic keeps what you send to Opus 5.6 for 30 days, unless your organisation has agreed otherwise with Anthropic.
 - ★ **Newer AI models.** OpenAI: **GPT-6.3 Astra** and **GPT-6.2 Sol**, now the recommended OpenAI model, replace GPT-6 Astra and GPT-6.1 Sol in the list; a model you chose earlier still works. Google: **Gemini 4 Carbon** replaces Gemini 4 Argon. The price shown for Gemini 3.8 Flash now says it rises on 1 January 2027.
 - **A model its provider has shut down is moved on by itself**, so a saved setting does not turn into an error: Gemini 4 Argon to Gemini 4 Carbon (same price), Gemini 2.5 Pro to Gemini 3.8 Flash, Gemini 2.5 Flash to Gemini 3.5 Flash-Lite, GPT-5 to GPT-6.2 Sol, GPT-5 Mini to GPT-6.1 Terra, GPT-4.1 and GPT-4o (and their Mini versions) to GPT-6 Luna, and Claude Sonnet 4.5 and Opus 4.5 to Sonnet 5.6 and Opus 5.6. Models on Ollama or an OpenAI-compatible server are never renamed, since there the name is your own server's.
