@@ -84,7 +84,8 @@ for ($i = 0; $i -lt $HarnessArgs.Count - 1; $i++) {
 }
 if (-not $memoQ) {
     $memoQ = Get-ChildItem (Join-Path $env:ProgramFiles 'memoQ') -Directory -Filter 'memoQ-*' -ErrorAction SilentlyContinue |
-        Sort-Object { [int]($_.Name -replace '\D', '') } | Select-Object -Last 1
+        Where-Object { Test-Path (Join-Path $_.FullName 'memoQ.exe') } |
+        Sort-Object { (Get-Item (Join-Path $_.FullName 'memoQ.exe')).VersionInfo.FileVersionRaw } | Select-Object -Last 1
 }
 if (-not $memoQ) { Write-Host "REFUSED: no memoQ installation under $env:ProgramFiles\memoQ"; exit 98 }
 

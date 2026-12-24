@@ -23,6 +23,10 @@ fake "$M/memoQ-11" 11.6.10
 fake "$M/memoQ-10" 10.6.1
 fake "$M/Renamed by hand" 12.10.1
 mkdir -p "$M/memoQ PDF Preview" "$M/memoQ-9" "$WORK/empty" "$WORK/many"
+fake "$WORK/alone/memoQ/memoQ-12-7-22" 12.7.22
+fake "$WORK/numeric/memoQ/memoQ-12-7-22" 12.7.22
+fake "$WORK/numeric/memoQ/memoQ-12-10-1" 12.10.1
+fake "$WORK/old/memoQ/memoQ-10-6-1" 10.6.1
 for n in 1 2 3 4 5 6 7 8; do fake "$WORK/many/memoQ/memoQ-12-$n" "12.$n.0"; done
 
 python - "$(cygpath -w "$ROOT/installer/Supervertaler-for-memoQ.iss")" "$(cygpath -w "$WORK/t.iss")" <<'PY'
@@ -72,9 +76,17 @@ run() { # name, root, expected folders
     if [[ "$got" == "$3" ]]; then echo "ok    $1: $got"; else echo "FAIL  $1: got '$got', expected '$3'"; FAILED=1; fi
 }
 run "mixed folder names, newest first" "$WORK/pf" "Renamed by hand|memoQ-12-7-22|memoQ-12|memoQ-11|"
-FIT="$(tr -d '\r' < "$WORK/out.txt" | sed -n 's/^fit=//p')"
+run "a long name on its own" "$WORK/alone" "memoQ-12-7-22|"
+run "12.10 is newer than 12.7" "$WORK/numeric" "memoQ-12-10-1|memoQ-12-7-22|"
+run "memoQ 10 is left alone" "$WORK/old" ""
 run "no memoQ at all" "$WORK/empty" ""
 run "more than six: the newest six" "$WORK/many" "memoQ-12-8|memoQ-12-7|memoQ-12-6|memoQ-12-5|memoQ-12-4|memoQ-12-3|"
 run "this computer's own memoQ" "/c/Program Files" "$(cd "/c/Program Files/memoQ" && ls -d memoQ-* | sort -rV | sed 's/$/|/' | tr -d '\n')"
-if (( ${FIT%/*} <= ${FIT#*/} )); then echo "ok    last page fits: $FIT"; else echo "FAIL  last page is cut off: $FIT"; FAILED=1; fi
+# At this screen's scaling, and at 100% (Windows runs the setup DPI-unaware).
+for scale in screen 100%; do
+    [[ $scale == 100% ]] && export __COMPAT_LAYER=DPIUNAWARE
+    run "last page, $scale" "$WORK/empty" ""
+    FIT="$(tr -d '\r' < "$WORK/out.txt" | sed -n 's/^fit=//p')"
+    if (( ${FIT%/*} <= ${FIT#*/} )); then echo "ok    last page fits, $scale: $FIT"; else echo "FAIL  last page is cut off, $scale: $FIT"; FAILED=1; fi
+done
 exit $FAILED

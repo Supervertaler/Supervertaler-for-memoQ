@@ -44,7 +44,8 @@ try {
     # Newest installed memoQ wins, so a machine with 12 and 13 side by side gets 13.
     if (-not $MemoQPath) {
         $found = Get-ChildItem 'C:\Program Files\memoQ' -Directory -Filter 'memoQ-*' -ErrorAction SilentlyContinue |
-                 Sort-Object { [int](($_.Name -split '-')[-1]) } |
+                 Where-Object { Test-Path (Join-Path $_.FullName 'memoQ.exe') } |
+                 Sort-Object { (Get-Item (Join-Path $_.FullName 'memoQ.exe')).VersionInfo.FileVersionRaw } |
                  Select-Object -Last 1
         if (-not $found) { throw 'No memoQ installation found under C:\Program Files\memoQ' }
         $MemoQPath = $found.FullName
